@@ -4023,7 +4023,8 @@ sub processtracking {
 				my ($sip,$sport) = split(/:/,$rec[1]);
 				$sport = hex($sport);
 
-				if ($dip == 0 or $sip == 0) {next}
+				# These are hexadecimal, so do not compare them as numbers
+				if ($dip =~ /\A0+\z/ or $sip =~ /\A0+\z/) {next}
 
 				$dip = &hex2ip($dip);
 				if ($dip =~ /^0:0:0:0:0:ffff:(.*)$/) {
