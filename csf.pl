@@ -30,6 +30,7 @@ use Socket;
 use ConfigServer::Config;
 use ConfigServer::Slurp qw(slurp);
 use ConfigServer::CheckIP qw(checkip cccheckip validport validowner validrule);
+use ConfigServer::CmdLine qw(splitcmd);
 use ConfigServer::Ports;
 use ConfigServer::URLGet;
 use ConfigServer::Sanity qw(sanity);
@@ -5682,6 +5683,7 @@ sub syscommand {
 	} else {
 		if ($config{DEBUG} >= 1) {print "debug[$line]: Command:$command\n";}
 
+		my @args = &iptablesargs($command);
 		if ($iptableslock) {&iptableslock("lock")}
 		my @output;
 		if ($iptableslock and $config{WAITLOCK}) {
@@ -5690,7 +5692,7 @@ sub syscommand {
 				local $SIG{'ALRM'} = sub {die "alarm\n"};
 				alarm($config{WAITLOCK_TIMEOUT});
 				my ($childin, $childout);
-				my $cmdpid = open3($childin, $childout, $childout, $command);
+				my $cmdpid = open3($childin, $childout, $childout, @args);
 				@output = <$childout>;
 				waitpid ($cmdpid, 0);
 				alarm(0);
@@ -5701,7 +5703,7 @@ sub syscommand {
 			}
 		} else {
 			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, $command);
+			my $cmdpid = open3($childin, $childout, $childout, @args);
 			@output = <$childout>;
 			waitpid ($cmdpid, 0);
 		}
@@ -5721,7 +5723,7 @@ sub syscommand {
 				if ($config{DEBUG} >= 1) {print "debug[$line]: Retry (".($cnt+1).") [$command] due to [$output[0]]"}
 				if ($iptableslock) {&iptableslock("lock")}
 				my ($childin, $childout);
-				my $cmdpid = open3($childin, $childout, $childout, $command);
+				my $cmdpid = open3($childin, $childout, $childout, @args);
 				my @output = <$childout>;
 				waitpid ($cmdpid, 0);
 				if ($iptableslock) {&iptableslock("unlock")}
@@ -5756,6 +5758,22 @@ sub syscommand {
 	return;
 }
 # end syscommand
+###############################################################################
+# start iptablesargs
+#
+# Return an iptables command as a list, which open3 runs without a shell. Any
+# other command, such as csfpre.sh, is returned as it is
+sub iptablesargs {
+	my $command = shift;
+	my ($binary,undef) = split(/\s/,$command,2);
+	if ($binary ne "" and ($binary eq $config{IPTABLES} or $binary eq $config{IP6TABLES})) {
+		my @args = splitcmd($command);
+		if (@args) {return @args}
+		&error(__LINE__,"Unmatched quote in iptables command [$command]");
+	}
+	return $command;
+}
+# end iptablesargs
 ###############################################################################
 # start iptableslock
 sub iptableslock {

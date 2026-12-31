@@ -30,6 +30,7 @@ use Socket;
 use ConfigServer::Config;
 use ConfigServer::Slurp qw(slurp);
 use ConfigServer::CheckIP qw(checkip cccheckip validport validowner validrule);
+use ConfigServer::CmdLine qw(splitcmd);
 use ConfigServer::URLGet;
 use ConfigServer::GetIPs qw(getips);
 use ConfigServer::Service;
@@ -8144,7 +8145,6 @@ sub badrule {
 sub iptablescmd {
 	my $line = shift;
 	my $command = shift;
-	$command =~ s/;`|//g;
 	my $status = 0;
 	my $iptableslock = 0;
 	if ($command =~ /^($config{IPTABLES}|$config{IP6TABLES})/) {$iptableslock = 1}
@@ -8188,6 +8188,7 @@ sub iptablescmd {
 			logfile("csf is currently restarting - command [$command] skipped on line $line");
 			unless ($masterpid == $$) {exit}
 		}
+		my @args = &iptablesargs($command);
 		if ($iptableslock) {&iptableslock("lock")}
 		my @output;
 		if ($iptableslock and $config{WAITLOCK}) {
@@ -8196,7 +8197,7 @@ sub iptablescmd {
 				local $SIG{'ALRM'} = sub {die "alarm\n"};
 				alarm($config{WAITLOCK_TIMEOUT});
 				my ($childin, $childout);
-				my $cmdpid = open3($childin, $childout, $childout, $command);
+				my $cmdpid = open3($childin, $childout, $childout, @args);
 				@output = <$childout>;
 				waitpid ($cmdpid, 0);
 				alarm(0);
@@ -8207,7 +8208,7 @@ sub iptablescmd {
 			}
 		} else {
 			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, $command);
+			my $cmdpid = open3($childin, $childout, $childout, @args);
 			@output = <$childout>;
 			waitpid ($cmdpid, 0);
 		}
@@ -8227,7 +8228,7 @@ sub iptablescmd {
 				if ($config{DEBUG} >= 1) {logfile("debug[$line]: Retry (".($cnt+1).") [$command] due to [$output[0]]")}
 				if ($iptableslock) {&iptableslock("lock")}
 				my ($childin, $childout);
-				my $cmdpid = open3($childin, $childout, $childout, $command);
+				my $cmdpid = open3($childin, $childout, $childout, @args);
 				my @output = <$childout>;
 				waitpid ($cmdpid, 0);
 				if ($iptableslock) {&iptableslock("unlock")}
@@ -8267,6 +8268,7 @@ sub syscommand {
 			logfile("csf is currently restarting - command [$cmdline] skipped on line $line");
 			unless ($masterpid == $$) {exit}
 		}
+		if (@cmd == 1) {@cmd = &iptablesargs($cmd[0])}
 		my ($childin, $childout);
 		my $cmdpid = open3($childin, $childout, $childout, @cmd);
 		@output = <$childout>;
@@ -8278,6 +8280,22 @@ sub syscommand {
 	return @output;
 }
 # end syscommand
+###############################################################################
+# start iptablesargs
+#
+# Return an iptables command as a list, which open3 runs without a shell. Any
+# other command, such as csfpre.sh, is returned as it is
+sub iptablesargs {
+	my $command = shift;
+	my ($binary,undef) = split(/\s/,$command,2);
+	if ($binary ne "" and ($binary eq $config{IPTABLES} or $binary eq $config{IP6TABLES})) {
+		my @args = splitcmd($command);
+		if (@args) {return @args}
+		&cleanup(__LINE__,"*Error* Unmatched quote in iptables command [$command]");
+	}
+	return $command;
+}
+# end iptablesargs
 ###############################################################################
 # start iptableslock
 sub iptableslock {
