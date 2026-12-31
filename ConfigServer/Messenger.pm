@@ -29,6 +29,7 @@ use IO::Socket::INET;
 use Net::CIDR::Lite;
 use Net::IP;
 use IPC::Open3;
+use POSIX qw(setuid setgid);
 use ConfigServer::Config;
 use ConfigServer::CheckIP qw(checkip);
 use ConfigServer::Logger qw(logfile);
@@ -326,10 +327,8 @@ sub messenger {
 	if ($user ne "") {
 		my (undef,undef,$uid,$gid,undef,undef,undef,$homedir) = getpwnam($user);
 		if (($uid > 0) and ($gid > 0)) {
-			local $( = $gid;
-			local $) = "$gid $gid";
-			local $> = local $< = $uid;
-			if (($) != $gid) or ($> != $uid) or ($( != $gid) or ($< != $uid)) {
+			&closefiles(fileno($server));
+			unless (&dropprivileges($uid,$gid)) {
 				logfile("MESSENGER_USER unable to drop privileges - stopping $oldtype Messenger");
 				exit;
 			}
@@ -488,6 +487,58 @@ sub messenger {
 	return;
 }
 # end messenger
+###############################################################################
+# start dropprivileges
+#
+# Permanently become an unprivileged user. Setting only the real and effective
+# IDs is not enough, as root could then be regained through the saved ID.
+# Returns true only if the kernel confirms that nothing of root is left
+sub dropprivileges {
+	my $uid = shift;
+	my $gid = shift;
+	unless ($uid > 0 and $gid > 0) {return 0}
+
+	$) = "$gid $gid";
+	setgid($gid);
+	setuid($uid);
+
+	open (my $STATUS, "<", "/proc/self/status") or return 0;
+	my @status = <$STATUS>;
+	close ($STATUS);
+	my $ok = 0;
+	foreach my $line (@status) {
+		if ($line =~ /^Uid:\s+(.*)$/) {
+			if (grep {$_ != $uid} split(/\s+/,$1)) {return 0}
+			$ok++;
+		}
+		if ($line =~ /^(?:Gid|Groups):\s+(.*)$/) {
+			if (grep {$_ != $gid} split(/\s+/,$1)) {return 0}
+			$ok++;
+		}
+	}
+	return ($ok == 3);
+}
+# end dropprivileges
+###############################################################################
+# start closefiles
+#
+# Give up files that were opened by the main lfd process, such as log files that
+# only root can read, except for the standard ones and those given. They are
+# replaced by /dev/null and not closed, as perl would lose track of a new file
+# or connection that gets the number of a file that was closed behind its back
+sub closefiles {
+	open (my $NULL, "<", "/dev/null") or return;
+	my %keep = map {$_ => 1} (0,1,2,fileno($NULL),@_);
+	opendir (my $DIR, "/proc/self/fd") or return;
+	my @files = grep {/^\d+$/} readdir($DIR);
+	closedir ($DIR);
+	foreach my $file (@files) {
+		if (!$keep{$file} and -e "/proc/self/fd/$file") {POSIX::dup2(fileno($NULL),$file)}
+	}
+	close ($NULL);
+	return;
+}
+# end closefiles
 ###############################################################################
 # start messengerv2
 sub messengerv2 {
