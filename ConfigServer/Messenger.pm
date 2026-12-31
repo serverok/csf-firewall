@@ -540,6 +540,154 @@ sub closefiles {
 }
 # end closefiles
 ###############################################################################
+# start messengerfiles
+#
+# Create the web pages for MESSENGERV2 and MESSENGERV3 in the home directory of
+# MESSENGER_USER. Returns an error message, or nothing if all went well
+sub messengerfiles {
+	my $uid = shift;
+	my $gid = shift;
+	my $homedir = shift;
+	my $group = shift;
+	my $perms = shift;
+	my $public_html = $homedir."/public_html";
+	my $error;
+
+	unless ($uid > 0 and $gid > 0) {return "MESSENGER_USER [$config{MESSENGER_USER}] must not be root or in the group root"}
+	my $groupid = getgrnam($group);
+	if (defined $groupid and $groupid == 0) {return "The web server group must not be root"}
+
+	unless (-e $public_html) {
+		unless (defined $groupid) {return "The web server group [$group] does not exist"}
+		unless ($perms =~ /\A0?[0-7]{3}\z/ and !(oct($perms) & 022)) {return "The permissions [$perms] for $public_html are not valid or allow others to write to it"}
+		$error = &asuser($uid,$gid,sub {mkdir ($public_html,0700) or die "Unable to create $public_html: $!\n"});
+		if ($error) {return $error}
+		$error = &setgroup($uid,$groupid,$public_html,oct($perms));
+		if ($error) {return $error}
+	}
+	unless (-e $public_html."/index.php") {
+		my $source = "/etc/csf/messenger/index.php";
+		if ($config{RECAPTCHA_SITEKEY}) {$source = "/etc/csf/messenger/index.recaptcha.php"}
+		$error = &userfile($uid,$gid,$public_html."/index.php",&readfile($source));
+		if ($error) {return $error}
+	}
+	unless (-e $homedir."/en.php") {
+		$error = &userfile($uid,$gid,$homedir."/en.php",&readfile("/etc/csf/messenger/en.php"));
+		if ($error) {return $error}
+	}
+
+	# This contains the reCAPTCHA secret, so only PHP needs to be able to read
+	# it. PHP runs as either MESSENGER_USER or as the web server
+	my $conf = "<?php\n";
+	$conf .= "\$secret = '$config{RECAPTCHA_SECRET}';\n";
+	$conf .= "\$sitekey = '$config{RECAPTCHA_SITEKEY}';\n";
+	$conf .= "\$unblockfile = '$homedir/unblock.txt';\n";
+	$conf .= "\$logfile = '/var/log/lfd_messenger.log';\n";
+	$conf .= "?>\n";
+	$error = &userfile($uid,$gid,$homedir."/recaptcha.php",$conf,0600);
+	if ($error) {return $error}
+	unless (defined $groupid) {
+		logfile("*MESSENGER*: The web server group [$group] does not exist, so every user on the server can read $homedir/recaptcha.php");
+		return &setgroup($uid,$gid,$homedir."/recaptcha.php",0644);
+	}
+	return &setgroup($uid,$groupid,$homedir."/recaptcha.php",0640);
+}
+# end messengerfiles
+###############################################################################
+# start readfile
+sub readfile {
+	my $file = shift;
+	open (my $IN, "<", $file) or return;
+	binmode ($IN);
+	my $text = join("", <$IN>);
+	close ($IN);
+	return $text;
+}
+# end readfile
+###############################################################################
+# start userfile
+#
+# Write a file as MESSENGER_USER. This user controls the directory, and could
+# have put a link there that makes root overwrite some other file. As the write
+# is done with the rights of the user, such a link gains nothing.
+# Returns an error message, or nothing if all went well
+sub userfile {
+	my $uid = shift;
+	my $gid = shift;
+	my $file = shift;
+	my $text = shift;
+	my $mode = shift;
+	unless (defined $mode) {$mode = 0644}
+	if ($text eq "") {return "Unable to create $file: no content"}
+
+	return &asuser($uid,$gid,sub {
+		sysopen (my $OUT, $file, O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or die "Unable to open $file: $!\n";
+		unless (-f $OUT) {die "Unable to write to $file: not a plain file\n"}
+		flock ($OUT, LOCK_EX);
+		binmode ($OUT);
+		chmod ($mode, $OUT) or die "Unable to change permissions on $file: $!\n";
+		truncate ($OUT, 0);
+		print $OUT $text;
+		close ($OUT) or die "Unable to write to $file: $!\n";
+	});
+}
+# end userfile
+###############################################################################
+# start asuser
+#
+# Run code in a child process that has permanently become another user. Returns
+# the message if the code dies, or nothing if all went well
+sub asuser {
+	my $uid = shift;
+	my $gid = shift;
+	my $code = shift;
+
+	local $SIG{CHLD} = 'DEFAULT';
+	pipe (my $READ, my $WRITE) or return "Unable to create a pipe: $!";
+	my $child = fork;
+	unless (defined $child) {return "Unable to fork: $!"}
+	if ($child == 0) {
+		close ($READ);
+		my $error;
+		eval {
+			local $SIG{__DIE__} = undef;
+			unless (&dropprivileges($uid,$gid)) {die "Unable to drop privileges\n"}
+			$code->();
+		};
+		if ($@) {$error = $@}
+		print $WRITE $error;
+		close ($WRITE);
+		POSIX::_exit($error ? 1 : 0);
+	}
+	close ($WRITE);
+	my $error = join("", <$READ>);
+	close ($READ);
+	waitpid ($child, 0);
+	chomp $error;
+	if ($? and $error eq "") {$error = "Unable to run a command as MESSENGER_USER"}
+	return $error;
+}
+# end asuser
+###############################################################################
+# start setgroup
+#
+# As root, set the group and permissions of a file or directory that belongs to
+# MESSENGER_USER. Returns an error message, or nothing if all went well
+sub setgroup {
+	my $uid = shift;
+	my $gid = shift;
+	my $file = shift;
+	my $mode = shift;
+
+	sysopen (my $FILE, $file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return "Unable to open $file: $!";
+	my @stat = stat($FILE);
+	unless ($stat[4] == $uid and (-d _ or (-f _ and $stat[3] == 1))) {return "$file does not belong to MESSENGER_USER or is a link"}
+	chown (-1, $gid, $FILE) or return "Unable to set the group of $file: $!";
+	chmod ($mode, $FILE) or return "Unable to set the permissions of $file: $!";
+	return;
+}
+# end setgroup
+###############################################################################
 # start messengerv2
 sub messengerv2 {
 	my (undef,undef,$uid,$gid,undef,undef,undef,$homedir) = getpwnam($config{MESSENGER_USER});
@@ -551,50 +699,21 @@ sub messengerv2 {
 	}
 	system("chmod","711",$homedir);
 	my $public_html = $homedir."/public_html";
-	unless (-e $public_html) {
-		system("mkdir","-p",$public_html);
-		system("chown","$config{MESSENGER_USER}:nobody",$public_html);
-		system("chmod","711",$public_html);
-	}
+	my $error = &messengerfiles($uid,$gid,$homedir,"nobody","0711");
+	if ($error) {return (1, $error)}
 	unless (-e $public_html."/.htaccess") {
-		open (my $HTACCESS, ">", $public_html."/.htaccess");
-		flock ($HTACCESS, LOCK_EX);
-		print $HTACCESS "Require all granted\n";
-		print $HTACCESS "DirectoryIndex index.php index.cgi index.html index.htm\n";
-		print $HTACCESS "Options +FollowSymLinks +ExecCGI\n";
-		print $HTACCESS "RewriteEngine On\n";
-		print $HTACCESS "RewriteCond \%{REQUEST_FILENAME} !-f\n";
-		print $HTACCESS "RewriteCond \%{REQUEST_FILENAME} !-d\n";
-		print $HTACCESS "RewriteRule ^ /index.php [L,QSA]\n";
-		system("chown","$config{MESSENGER_USER}:$config{MESSENGER_USER}",$public_html."/.htaccess");
-		system("chmod","644",$public_html."/.htaccess");
+		my $htaccess = <<'EOD';
+Require all granted
+DirectoryIndex index.php index.cgi index.html index.htm
+Options +FollowSymLinks +ExecCGI
+RewriteEngine On
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ /index.php [L,QSA]
+EOD
+		$error = &userfile($uid,$gid,$public_html."/.htaccess",$htaccess);
+		if ($error) {return (1, $error)}
 	}
-	unless (-e $public_html."/index.php") {
-		if ($config{RECAPTCHA_SITEKEY}) {
-			system("cp","/etc/csf/messenger/index.recaptcha.php",$public_html."/index.php");
-		} else {
-			system("cp","/etc/csf/messenger/index.php",$public_html."/index.php");
-		}
-		system("chown","$config{MESSENGER_USER}:$config{MESSENGER_USER}",$public_html."/index.php");
-		system("chmod","644",$public_html."/index.php");
-	}
-	unless (-e $homedir."/en.php") {
-		system("cp","/etc/csf/messenger/en.php",$homedir."/en.php");
-		system("chown","$config{MESSENGER_USER}:$config{MESSENGER_USER}",$homedir."/en.php");
-		system("chmod","644",$homedir."/en.php");
-	}
-	open (my $CONF, ">", $homedir."/recaptcha.php");
-	flock ($CONF, LOCK_EX);
-	print $CONF "<?php\n";
-	print $CONF "\$secret = '$config{RECAPTCHA_SECRET}';\n";
-	print $CONF "\$sitekey = '$config{RECAPTCHA_SITEKEY}';\n";
-	print $CONF "\$unblockfile = '$homedir/unblock.txt';\n";
-	print $CONF "\$logfile = '/var/log/lfd_messenger.log';\n";
-	print $CONF "?>\n";
-	system("chown","$config{MESSENGER_USER}:$config{MESSENGER_USER}",$homedir."/recaptcha.php");
-	system("chmod","644",$homedir."/recaptcha.php");
-
-	
 	open (my $OUT, ">", "/var/lib/csf/csf.conf");
 	flock ($OUT, LOCK_EX);
 
@@ -801,51 +920,21 @@ sub messengerv3 {
 		return (1, "The home directory for $config{MESSENGER_USER} does not exist [$homedir]");
 	}
 	my $public_html = $homedir."/public_html";
-	unless (-e $public_html) {
-		system("mkdir","-p",$public_html);
-		system("chown","$config{MESSENGER_USER}:$config{MESSENGERV3GROUP}",$public_html);
-		system("chmod",$config{MESSENGERV3PERMS},$public_html);
-	}
+	my $error = &messengerfiles($uid,$gid,$homedir,$config{MESSENGERV3GROUP},$config{MESSENGERV3PERMS});
+	if ($error) {return (1, $error)}
 	unless (-e $public_html."/.htaccess") {
-		open (my $HTACCESS, ">", $public_html."/.htaccess");
-		flock ($HTACCESS, LOCK_EX);
-		print $HTACCESS <<EOF;
+		my $htaccess = <<'EOD';
 Require all granted
 DirectoryIndex index.php index.cgi index.html index.htm
 #Options +FollowSymLinks +ExecCGI
 RewriteEngine On
-RewriteCond \%{REQUEST_FILENAME} !-f
-RewriteCond \%{REQUEST_FILENAME} !-d
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
 RewriteRule ^ /index.php [L,QSA]
-EOF
-		system("chown","$config{MESSENGER_USER}:$config{MESSENGER_USER}",$public_html."/.htaccess");
-		system("chmod","644",$public_html."/.htaccess");
+EOD
+		$error = &userfile($uid,$gid,$public_html."/.htaccess",$htaccess);
+		if ($error) {return (1, $error)}
 	}
-	unless (-e $public_html."/index.php") {
-		if ($config{RECAPTCHA_SITEKEY}) {
-			system("cp","/etc/csf/messenger/index.recaptcha.php",$public_html."/index.php");
-		} else {
-			system("cp","/etc/csf/messenger/index.php",$public_html."/index.php");
-		}
-		system("chown","$config{MESSENGER_USER}:$config{MESSENGER_USER}",$public_html."/index.php");
-		system("chmod","644",$public_html."/index.php");
-	}
-	unless (-e $homedir."/en.php") {
-		system("cp","/etc/csf/messenger/en.php",$homedir."/en.php");
-		system("chown","$config{MESSENGER_USER}:$config{MESSENGER_USER}",$homedir."/en.php");
-		system("chmod","644",$homedir."/en.php");
-	}
-	open (my $CONF, ">", $homedir."/recaptcha.php");
-	flock ($CONF, LOCK_EX);
-	print $CONF "<?php\n";
-	print $CONF "\$secret = '$config{RECAPTCHA_SECRET}';\n";
-	print $CONF "\$sitekey = '$config{RECAPTCHA_SITEKEY}';\n";
-	print $CONF "\$unblockfile = '$homedir/unblock.txt';\n";
-	print $CONF "\$logfile = '/var/log/lfd_messenger.log';\n";
-	print $CONF "?>\n";
-	system("chown","$config{MESSENGER_USER}:$config{MESSENGER_USER}",$homedir."/recaptcha.php");
-	system("chmod","644",$homedir."/recaptcha.php");
-
 	if ($config{MESSENGERV3WEBSERVER} eq "apache") {
 		$webserver = "apache";
 	}
