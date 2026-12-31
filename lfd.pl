@@ -4183,7 +4183,7 @@ sub processtracking {
 				my $uptime = int($upsecs - $jiffsecs);
 
 				if ($config{PT_SSHDHUNG}) {
-					if ($cmdline =~ /^sshd:\s+unknown\s+\[net|priv\]\s*$/) {
+					if ($cmdline =~ /^sshd(?:-session)?:\s+unknown\s+\[(?:net|priv)\]\s*$/) {
 						if ($uptime > 60) {
 							kill (9, $pid);
 							logfile("*PT_SSHDHUNG* process pid:[$pid] cmd:[$cmdline] Uptime:[$uptime], killed");
