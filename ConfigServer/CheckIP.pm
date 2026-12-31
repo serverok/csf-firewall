@@ -29,7 +29,7 @@ use ConfigServer::Config;
 use Exporter qw(import);
 our $VERSION     = 1.04;
 our @ISA         = qw(Exporter);
-our @EXPORT_OK   = qw(checkip cccheckip);
+our @EXPORT_OK   = qw(checkip cccheckip validport validowner);
 
 my $ipv4reg = ConfigServer::Config->ipv4reg;
 my $ipv6reg = ConfigServer::Config->ipv6reg;
@@ -178,6 +178,31 @@ sub cccheckip {
 	return $ret;
 }
 # end cccheckip
+###############################################################################
+
+# start validport
+#
+# Is this safe to pass to iptables as a port or an ICMP type? Allows 22,
+# 2000_3000, 2000:3000, 22,80,443, echo-request and 3/4. The first character
+# cannot be a dash as iptables would then treat the value as an option.
+sub validport {
+	my $port = shift;
+	if (!defined $port or length($port) > 120) {return 0}
+	if ($port =~ /\A[A-Za-z0-9_,:\/][A-Za-z0-9_,:\/\-]*\z/) {return 1}
+	return 0;
+}
+# end validport
+###############################################################################
+# start validowner
+#
+# Is this safe to pass to iptables as a user or group name or ID?
+sub validowner {
+	my $owner = shift;
+	if (!defined $owner or length($owner) > 120) {return 0}
+	if ($owner =~ /\A[A-Za-z0-9_\.][A-Za-z0-9_\.\-]*\z/) {return 1}
+	return 0;
+}
+# end validowner
 ###############################################################################
 
 1;

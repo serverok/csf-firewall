@@ -29,7 +29,7 @@ use POSIX qw(:sys_wait_h sysconf strftime setsid);
 use Socket;
 use ConfigServer::Config;
 use ConfigServer::Slurp qw(slurp);
-use ConfigServer::CheckIP qw(checkip cccheckip);
+use ConfigServer::CheckIP qw(checkip cccheckip validport validowner);
 use ConfigServer::URLGet;
 use ConfigServer::GetIPs qw(getips);
 use ConfigServer::Service;
@@ -8020,17 +8020,21 @@ sub linefilter {
 		}
 		for (my $x = $from;$x < 3;$x++) {
 			if (($ll[$x] =~ /d=(.*)/)) {
-				$dport = "--dport $1";
+				my $port = $1;
+				unless (validport($port)) {return &badrule($line,"port")}
+				$dport = "--dport $port";
 				$dport =~ s/_/:/g;
-				if ($protocol eq "-p icmp") {$dport = "--icmp-type $1"}
+				if ($protocol eq "-p icmp") {$dport = "--icmp-type $port"}
 				if ($dport =~ /,/) {$dport = "-m multiport ".$dport}
 				$from = $x + 1;
 				last;
 			}
 			elsif (($ll[$x] =~ /s=(.*)/)) {
-				$sport = "--sport $1";
+				my $port = $1;
+				unless (validport($port)) {return &badrule($line,"port")}
+				$sport = "--sport $port";
 				$sport =~ s/_/:/g;
-				if ($protocol eq "-p icmp") {$sport = "--icmp-type $1"}
+				if ($protocol eq "-p icmp") {$sport = "--icmp-type $port"}
 				if ($sport =~ /,/) {$sport = "-m multiport ".$sport}
 				$from = $x + 1;
 				last;
@@ -8042,7 +8046,7 @@ sub linefilter {
 				my $status = checkip(\$ip);
 				if ($status) {
 					$iptype = $status;
-					$dip = "-d $1";
+					$dip = "-d $ip";
 				}
 				last;
 			}
@@ -8051,18 +8055,22 @@ sub linefilter {
 				my $status = checkip(\$ip);
 				if ($status) {
 					$iptype = $status;
-					$sip = "-s $1";
+					$sip = "-s $ip";
 				}
 				last;
 			}
 		}
 		for (my $x = $from;$x < 5;$x++) {
 			if (($ll[$x] =~ /u=(.*)/)) {
-				$uid = "--uid-owner $1";
+				my $owner = $1;
+				unless (validowner($owner)) {return &badrule($line,"owner")}
+				$uid = "--uid-owner $owner";
 				last;
 			}
 			elsif (($ll[$x] =~ /g=(.*)/)) {
-				$gid = "--gid-owner $1";
+				my $owner = $1;
+				unless (validowner($owner)) {return &badrule($line,"owner")}
+				$gid = "--gid-owner $owner";
 				last;
 			}
 		}
@@ -8110,6 +8118,19 @@ sub linefilter {
 	return;
 }
 # end linefilter
+###############################################################################
+# start badrule
+#
+# linefilter() skipped an advanced rule because of an invalid field
+sub badrule {
+	my $line = shift;
+	my $field = shift;
+	$line =~ s/[^\x20-\x7E]/?/g;
+	$line = substr($line,0,120);
+	logfile("Skipped advanced rule [$line]: invalid $field");
+	return;
+}
+# end badrule
 ###############################################################################
 # start iptablescmd
 sub iptablescmd {
