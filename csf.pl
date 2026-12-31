@@ -54,6 +54,11 @@ our ($IPTABLESLOCK, $CSFLOCKFILE);
 our (%input, %config, %ips, %ifaces, %messengerports,%sanitydefault,
      %blocklists, %cxsports);
 
+# checkip() option for addresses that the server admin entered, i.e. on the
+# command line or in /etc/csf/, where a /0 mask is allowed. Do not use it for
+# downloaded data
+our $LOCALIP = {allow_zero_mask => 1};
+
 our (@ipset, @faststart4, @faststart6, @faststart4nat, @faststartipset,
      @faststart6nat);
 
@@ -577,7 +582,7 @@ sub doinitdown {
 sub doclusterdeny {
 	my ($ip,$comment) = split (/\s/,$input{argument},2);
 
-	if (!checkip(\$ip)) {
+	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
 		return;
 	}
@@ -602,7 +607,7 @@ sub doclustertempdeny {
 		else {$timeout = $secs}
 	}
 
-	my $iptype = checkip(\$ip);
+	my $iptype = checkip(\$ip,$LOCALIP);
 	if ($iptype == 6 and !$config{IPV6}) {
 		print "failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
 	}
@@ -630,7 +635,7 @@ sub doclustertempdeny {
 	if ($timeout < 2) {$timeout = 3600}
 	if ($ports eq "") {$ports = "*"}
 
-	if (!checkip(\$ip)) {
+	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
 		return;
 	}
@@ -644,7 +649,7 @@ sub doclustertempdeny {
 sub doclusterrm {
 	my ($ip,$comment) = split (/\s/,$input{argument},2);
 
-	if (!checkip(\$ip)) {
+	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
 		return;
 	}
@@ -658,7 +663,7 @@ sub doclusterrm {
 sub doclusterarm {
 	my ($ip,$comment) = split (/\s/,$input{argument},2);
 
-	if (!checkip(\$ip)) {
+	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
 		return;
 	}
@@ -672,7 +677,7 @@ sub doclusterarm {
 sub doclusterallow {
 	my ($ip,$comment) = split (/\s/,$input{argument},2);
 
-	if (!checkip(\$ip)) {
+	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
 		return;
 	}
@@ -697,7 +702,7 @@ sub doclustertempallow {
 		else {$timeout = $secs}
 	}
 
-	my $iptype = checkip(\$ip);
+	my $iptype = checkip(\$ip,$LOCALIP);
 	if ($iptype == 6 and !$config{IPV6}) {
 		print "failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
 	}
@@ -725,7 +730,7 @@ sub doclustertempallow {
 	if ($timeout < 2) {$timeout = 3600}
 	if ($ports eq "") {$ports = "*"}
 
-	if (!checkip(\$ip)) {
+	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
 		return;
 	}
@@ -739,7 +744,7 @@ sub doclustertempallow {
 sub doclusterignore {
 	my ($ip,$comment) = split (/\s/,$input{argument},2);
 
-	if (!checkip(\$ip)) {
+	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
 		return;
 	}
@@ -753,7 +758,7 @@ sub doclusterignore {
 sub doclusterirm {
 	my ($ip,$comment) = split (/\s/,$input{argument},2);
 
-	if (!checkip(\$ip)) {
+	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
 		return;
 	}
@@ -777,7 +782,7 @@ sub docconfig {
 # start doclustergrep
 sub doclustergrep {
 	my $ip = $input{argument};
-	if (!checkip(\$ip)) {
+	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
 		return;
 	}
@@ -1448,7 +1453,7 @@ sub dostart {
 # start doadd
 sub doadd {
 	my ($ip,$comment) = split (/\s/,$input{argument},2);
-	my $checkip = checkip(\$ip);
+	my $checkip = checkip(\$ip,$LOCALIP);
 
 	&getethdev;
 
@@ -1474,7 +1479,7 @@ sub doadd {
 		if ($line eq "") {next}
 		if ($line =~ /^\s*\#|Include/) {next}
 		my ($ipd,$commentd) = split (/\s/,$line,2);
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if ($ipd eq $ip) {
 			$hit = 1;
 			last;
@@ -1499,7 +1504,7 @@ sub doadd {
 		if ($line eq "") {next}
 		if ($line =~ /^\s*\#|Include/) {next}
 		my ($ipd,$commentd) = split (/\s/,$line,2);
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if ($ipd eq $ip) {
 			$allowmatches = 1;
 			last;
@@ -1532,7 +1537,7 @@ sub doadd {
 # start dodeny
 sub dodeny {
 	my ($ip,$comment) = split (/\s/,$input{argument},2);
-	my $checkip = checkip(\$ip);
+	my $checkip = checkip(\$ip,$LOCALIP);
 
 	&getethdev;
 
@@ -1563,14 +1568,14 @@ sub dodeny {
 		if ($line eq "") {next}
 		if ($line =~ /^\s*\#|Include/) {next}
 		my ($ipd,$commentd) = split (/\s/,$line,2);
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if ($ipd eq $ip) {
 			print "deny failed: $ip is in the allow file /etc/csf/csf.allow\n";
 			return;
 		}
 		elsif ($ipd =~ /(.*\/\d+)/) {
 			my $cidrhit = $1;
-			if (checkip(\$cidrhit)) {
+			if (checkip(\$cidrhit,$LOCALIP)) {
 				my $cidr = Net::CIDR::Lite->new;
 				eval {local $SIG{__DIE__} = undef; $cidr->add($cidrhit)};
 				if ($cidr->find($ip)) {
@@ -1593,14 +1598,14 @@ sub dodeny {
 		if ($line eq "") {next}
 		if ($line =~ /^\s*\#|Include/) {next}
 		my ($ipd,$commentd) = split (/\s/,$line,2);
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if ($ipd eq $ip) {
 			print "deny failed: $ip is in the ignore file /etc/csf/csf.ignore\n";
 			return;
 		}
 		elsif ($ipd =~ /(.*\/\d+)/) {
 			my $cidrhit = $1;
-			if (checkip(\$cidrhit)) {
+			if (checkip(\$cidrhit,$LOCALIP)) {
 				my $cidr = Net::CIDR::Lite->new;
 				eval {local $SIG{__DIE__} = undef; $cidr->add($cidrhit)};
 				if ($cidr->find($ip)) {
@@ -1624,7 +1629,7 @@ sub dodeny {
 		if ($line eq "") {next}
 		if ($line =~ /^\s*\#|Include/) {next}
 		my ($ipd,$commentd) = split (/\s/,$line,2);
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if ($ipd eq $ip) {
 			$denymatches = 1;
 			last;
@@ -1674,7 +1679,7 @@ sub dodeny {
 #				truncate ($TEMPIP, 0);
 #				foreach my $line (@data) {
 #					my ($oip,undef,undef,undef) = split(/\|/,$line,4);
-#					checkip(\$oip);
+#					checkip(\$oip,$LOCALIP);
 #					if ($oip eq $kip) {next}
 #					print $TEMPIP "$line\n";
 #				}
@@ -1704,7 +1709,7 @@ sub dodeny {
 sub dokill {
 	my $ip = $input{argument};
 	my $is_ip = 0;
-	if (checkip(\$ip)) {$is_ip = 1}
+	if (checkip(\$ip,$LOCALIP)) {$is_ip = 1}
 
 	if (!$is_ip and !(($ip =~ /:|\|/) and ($ip =~ /=/))) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
@@ -1729,7 +1734,7 @@ sub dokill {
 			$ipmatch = $1;
 			if ($ipd =~ /(\/\d+)$/) {$ipmatch .= $1}
 		}
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if (uc $ip eq uc $ipmatch) {
 			if ($commentd =~ /do not delete/i) {
 				print "csf: $ip set as \"do not delete\" - not removed\n";
@@ -1804,7 +1809,7 @@ sub dokillall {
 sub doakill {
 	my $ip = $input{argument};
 
-	if (!checkip(\$ip) and !(($ip =~ /:|\|/) and ($ip =~ /=/))) {
+	if (!checkip(\$ip,$LOCALIP) and !(($ip =~ /:|\|/) and ($ip =~ /=/))) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
 		return;
 	}
@@ -1822,7 +1827,7 @@ sub doakill {
 	foreach my $line (@allow) {
         $line =~ s/$cleanreg//g;
 		my ($ipd,$commentd) = split (/\s/,$line,2);
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if (uc $ipd eq uc $ip) {
 			print "Removing rule...\n";
 			&linefilter($ipd, "allow", "", 1);
@@ -1941,7 +1946,7 @@ sub doportfilters {
 		if ($line eq "") {next}
 		if ($line =~ /^\s*\#|Include/) {next}
 		my ($ip,$comment) = split (/\s/,$line,2);
-		my $iptype = checkip(\$ip);
+		my $iptype = checkip(\$ip,$LOCALIP);
 		if ($iptype == 4) {
 			&syscommand(__LINE__,"$config{IPTABLES} $config{IPTABLESWAIT} $verbose -A LOCALINPUT $ethdevin -d $ip -j $dropin");
 			&syscommand(__LINE__,"$config{IPTABLES} $config{IPTABLESWAIT} $verbose -A LOCALOUTPUT $ethdevout -s $ip -j $dropout");
@@ -2030,7 +2035,7 @@ sub doportfilters {
 		my @newdata;
 		foreach my $line (@data) {
 			my ($time,$ip,$port,$inout,$timeout,$message) = split(/\|/,$line);
-			my $iptype = checkip(\$ip);
+			my $iptype = checkip(\$ip,$LOCALIP);
 			if ($iptype == 6 and !$config{IPV6}) {next}
 			if ((((time - $time) < $timeout) and $iptype) or ($message =~ /\(CF:([^\)]+)\)/)) {
 				if ($inout =~ /in/) {
@@ -2095,7 +2100,7 @@ sub doportfilters {
 		my @newdata;
 		foreach my $line (@data) {
 			my ($time,$ip,$port,$inout,$timeout,$message) = split(/\|/,$line);
-			my $iptype = checkip(\$ip);
+			my $iptype = checkip(\$ip,$LOCALIP);
 			if ($iptype == 6 and !$config{IPV6}) {next}
 			if ((((time - $time) < $timeout) and $iptype) or ($message =~ /\(CF:([^\)]+)\)/)) {
 				if ($inout =~ /in/) {
@@ -2426,7 +2431,7 @@ sub doportfilters {
 				if ($line eq "") {next}
 				if ($line =~ /^\s*\#|Include/) {next}
 				my ($ip,undef) = split (/\s/,$line,2);
-				my $status = checkip(\$ip);
+				my $status = checkip(\$ip,$LOCALIP);
 				if ($status == 4) {print $SMTPAUTH "$ip\n"}
 				elsif ($status == 6) {print $SMTPAUTH "\"$ip\"\n"}
 			}
@@ -3234,9 +3239,9 @@ sub doportfilters {
 			my ($redirect,$comment) = split (/\s/,$line,2);
 			my ($ipx,$porta,$ipy,$portb,$proto) = split (/\|/,$redirect);
 			unless ($proto eq "tcp" or $proto eq "udp") {&error(__LINE__,"csf: Incorrect csf.redirect  setting ([$proto]): [$line]")}
-			unless ($ipx eq "*" or checkip(\$ipx)) {&error(__LINE__,"csf: Incorrect csf.redirect  setting ([$ipx]): [$line]")}
+			unless ($ipx eq "*" or checkip(\$ipx,$LOCALIP)) {&error(__LINE__,"csf: Incorrect csf.redirect  setting ([$ipx]): [$line]")}
 			unless ($porta eq "*" or $porta > 0 or $porta < 65536) {&error(__LINE__,"csf: Incorrect csf.redirect  setting ([$porta]): [$line]")}
-			unless ($ipy eq "*" or checkip(\$ipy)) {&error(__LINE__,"csf: Incorrect csf.redirect  setting ([$ipy]): [$line]")}
+			unless ($ipy eq "*" or checkip(\$ipy,$LOCALIP)) {&error(__LINE__,"csf: Incorrect csf.redirect  setting ([$ipy]): [$line]")}
 			unless ($portb eq "*" or $portb > 0 or $portb < 65536) {&error(__LINE__,"csf: Incorrect csf.redirect  setting ([$portb]): [$line]")}
 			if ($ipy eq "*") {
 				if ($ipx eq "*") {&syscommand(__LINE__,"$config{IPTABLES} $config{IPTABLESWAIT} $verbose -t nat -A PREROUTING $ethdevin -p $proto --dport $porta -j REDIRECT --to-ports $portb")}
@@ -3534,7 +3539,12 @@ sub linefilter {
 	if ($line =~ /^Include/) {return}
 	if ($line eq "") {return}
 
-	my $checkip = checkip(\$line);
+	# Rules for a named chain come from a downloaded list or a DNS lookup, only
+	# the others are from csf.allow, csf.deny or the command line
+	my $ipopts = $LOCALIP;
+	if ($chain) {$ipopts = undef}
+
+	my $checkip = checkip(\$line,$ipopts);
 	my $iptables = $config{IPTABLES};
 	my $ipv4 = 1;
 	my $ipv6 = 0;
@@ -3642,7 +3652,7 @@ sub linefilter {
 		for (my $x = $from;$x < 4;$x++) {
 			if (($ll[$x] =~ /d=(.*)/)) {
 				my $ip = $1;
-				my $status = checkip(\$ip);
+				my $status = checkip(\$ip,$ipopts);
 				if ($status) {
 					$iptype = $status;
 					$dip = "-d $1";
@@ -3651,7 +3661,7 @@ sub linefilter {
 			}
 			elsif (($ll[$x] =~ /s=(.*)/)) {
 				my $ip = $1;
-				my $status = checkip(\$ip);
+				my $status = checkip(\$ip,$ipopts);
 				if ($status) {
 					$iptype = $status;
 					$sip = "-s $1";
@@ -3839,7 +3849,7 @@ sub doiplookup {
 # start dogrep
 sub dogrep {
 	my $ipmatch = $input{argument};
-	checkip(\$ipmatch);
+	checkip(\$ipmatch,$LOCALIP);
 	my $ipstring = quotemeta($ipmatch);
 	my $mhit = 0;
 	my $head = 0;
@@ -3875,14 +3885,14 @@ $table, $chain, $rest
 			$hit = 1;
 		} else {
 			if (($source =~ /\//) and ($source ne "0.0.0.0/0")) {
-				if (checkip(\$source)) {
+				if (checkip(\$source,$LOCALIP)) {
 					my $cidr = Net::CIDR::Lite->new;
 					eval {local $SIG{__DIE__} = undef; $cidr->add($source)};
 					if ($cidr->find($ipmatch)) {$hit = 1}
 				}
 			}
 			if (!$hit and ($destination =~ /\//) and ($destination ne "0.0.0.0/0")) {
-				if (checkip(\$destination)) {
+				if (checkip(\$destination,$LOCALIP)) {
 					my $cidr = Net::CIDR::Lite->new;
 					eval {local $SIG{__DIE__} = undef; $cidr->add($destination)};
 					if ($cidr->find($ipmatch)) {$hit = 1}
@@ -3901,7 +3911,7 @@ $table, $chain, $rest
 		print "No matches found for $ipmatch in iptables\n";
 	}
 
-	if ($config{LF_IPSET} and checkip(\$ipmatch)) {
+	if ($config{LF_IPSET} and checkip(\$ipmatch,$LOCALIP)) {
 		print "\n";
 		my $mhit = 0;
 		my $head = 0;
@@ -4022,14 +4032,14 @@ $table, $chain, $rest
 				$hit = 1;
 			} else {
 				if (($source =~ /\//) and ($source ne "::/0")) {
-					if (checkip(\$source)) {
+					if (checkip(\$source,$LOCALIP)) {
 						my $cidr = Net::CIDR::Lite->new;
 						eval {local $SIG{__DIE__} = undef; $cidr->add($source)};
 						if ($cidr->find($ipmatch)) {$hit = 1}
 					}
 				}
 				if (!$hit and ($destination =~ /\//) and ($destination ne "::/0")) {
-					if (checkip(\$destination)) {
+					if (checkip(\$destination,$LOCALIP)) {
 						my $cidr = Net::CIDR::Lite->new;
 						eval {local $SIG{__DIE__} = undef; $cidr->add($destination)};
 						if ($cidr->find($ipmatch)) {$hit = 1}
@@ -4056,13 +4066,13 @@ $table, $chain, $rest
 	chomp @tempallow;
 	foreach my $line (@tempallow) {
 		my ($time,$ipd,$port,$inout,$timeout,$message) = split(/\|/,$line);
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if ($ipd eq $ipmatch) {
 			print "\nTemporary Allows: IP:$ipd Port:$port Dir:$inout TTL:$timeout ($message)\n";
 		}
 		elsif ($ipd =~ /(.*\/\d+)/) {
 			my $cidrhit = $1;
-			if (checkip(\$cidrhit)) {
+			if (checkip(\$cidrhit,$LOCALIP)) {
 				my $cidr = Net::CIDR::Lite->new;
 				eval {local $SIG{__DIE__} = undef; $cidr->add($cidrhit)};
 				if ($cidr->find($ipmatch)) {
@@ -4083,13 +4093,13 @@ $table, $chain, $rest
 		if ($line eq "") {next}
 		if ($line =~ /^\s*\#|Include/) {next}
 		my ($ipd,$commentd) = split (/\s/,$line,2);
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if ($ipd eq $ipmatch) {
 			print "\ncsf.allow: $line\n";
 		}
 		elsif ($ipd =~ /(.*\/\d+)/) {
 			my $cidrhit = $1;
-			if (checkip(\$cidrhit)) {
+			if (checkip(\$cidrhit,$LOCALIP)) {
 				my $cidr = Net::CIDR::Lite->new;
 				eval {local $SIG{__DIE__} = undef; $cidr->add($cidrhit)};
 				if ($cidr->find($ipmatch)) {
@@ -4105,13 +4115,13 @@ $table, $chain, $rest
 	chomp @tempdeny;
 	foreach my $line (@tempdeny) {
 		my ($time,$ipd,$port,$inout,$timeout,$message) = split(/\|/,$line);
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if ($ipd eq $ipmatch) {
 			print "\nTemporary Blocks: IP:$ipd Port:$port Dir:$inout TTL:$timeout ($message)\n";
 		}
 		elsif ($ipd =~ /(.*\/\d+)/) {
 			my $cidrhit = $1;
-			if (checkip(\$cidrhit)) {
+			if (checkip(\$cidrhit,$LOCALIP)) {
 				my $cidr = Net::CIDR::Lite->new;
 				eval {local $SIG{__DIE__} = undef; $cidr->add($cidrhit)};
 				if ($cidr->find($ipmatch)) {
@@ -4132,13 +4142,13 @@ $table, $chain, $rest
 		if ($line eq "") {next}
 		if ($line =~ /^\s*\#|Include/) {next}
 		my ($ipd,$commentd) = split (/\s/,$line,2);
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if ($ipd eq $ipmatch) {
 			print "\ncsf.deny: $line\n";
 		}
 		elsif ($ipd =~ /(.*\/\d+)/) {
 			my $cidrhit = $1;
-			if (checkip(\$cidrhit)) {
+			if (checkip(\$cidrhit,$LOCALIP)) {
 				my $cidr = Net::CIDR::Lite->new;
 				eval {local $SIG{__DIE__} = undef; $cidr->add($cidrhit)};
 				if ($cidr->find($ipmatch)) {
@@ -4241,7 +4251,7 @@ sub dotempdeny {
 		else {$timeout = $secs}
 	}
 
-	my $iptype = checkip(\$ip);
+	my $iptype = checkip(\$ip,$LOCALIP);
 	if ($iptype == 6 and !$config{IPV6}) {
 		print "failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
 	}
@@ -4379,7 +4389,7 @@ sub dotempallow {
 		else {$timeout = $secs}
 	}
 
-	my $iptype = checkip(\$ip);
+	my $iptype = checkip(\$ip,$LOCALIP);
 	if ($iptype == 6 and !$config{IPV6}) {
 		print "failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
 	}
@@ -4497,7 +4507,7 @@ sub dotemprm {
 		return;
 	}
 
-	my $iptype = checkip(\$ip);
+	my $iptype = checkip(\$ip,$LOCALIP);
 	if ($iptype == 6 and !$config{IPV6}) {
 		print "failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
 	}
@@ -4665,7 +4675,7 @@ sub dotemprmd {
 		return;
 	}
 
-	my $iptype = checkip(\$ip);
+	my $iptype = checkip(\$ip,$LOCALIP);
 	if ($iptype == 6 and !$config{IPV6}) {
 		print "failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
 	}
@@ -4766,7 +4776,7 @@ sub dotemprma {
 		return;
 	}
 
-	my $iptype = checkip(\$ip);
+	my $iptype = checkip(\$ip,$LOCALIP);
 	if ($iptype == 6 and !$config{IPV6}) {
 		print "failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
 	}
@@ -4860,7 +4870,7 @@ sub dotempf {
 		foreach my $line (@data) {
 			if ($line eq "") {next}
 			my ($time,$ip,$port,$inout,$timeout,$message) = split(/\|/,$line);
-			my $iptype = checkip(\$ip);
+			my $iptype = checkip(\$ip,$LOCALIP);
 			if ($iptype == 6 and !$config{IPV6}) {next}
 			my $dropin = $config{DROP};
 			my $dropout = $config{DROP_OUT};
@@ -4929,7 +4939,7 @@ sub dotempf {
 		foreach my $line (@data) {
 			if ($line eq "") {next}
 			my ($time,$ip,$port,$inout,$timeout,$message) = split(/\|/,$line);
-			my $iptype = checkip(\$ip);
+			my $iptype = checkip(\$ip,$LOCALIP);
 			if ($iptype == 6 and !$config{IPV6}) {next}
 			if ($inout =~ /in/) {
 				if ($port) {
@@ -5001,7 +5011,7 @@ sub dotrace {
 		return;
 	}
 
-	my $checkip = checkip(\$ip);
+	my $checkip = checkip(\$ip,$LOCALIP);
 	unless ($checkip) {
 		print "csf: [$ip] is not a valid PUBLIC IP\n";
 		return;
@@ -5050,7 +5060,7 @@ sub domessenger {
 	my $delete = shift;
 	my $ports = shift;
 	if ($ports eq "") {$ports = "$config{MESSENGER_HTTPS_IN},$config{MESSENGER_HTML_IN},$config{MESSENGER_TEXT_IN}"}
-	my $iptype = checkip(\$ip);
+	my $iptype = checkip(\$ip,$LOCALIP);
 
 	if ($config{CC_MESSENGER_ALLOW} or $config{CC_MESSENGER_DENY}) {
 		my ($cc,$asn) = iplookup($ip,1);

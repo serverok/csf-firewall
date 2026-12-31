@@ -59,6 +59,11 @@ our ($abuseip, $accept, $apache401timeout, $apache403timeout,
 
 our ($LISTLOCK, $IPTABLESLOCK, $PIDFILE);
 
+# checkip() option for addresses that the server admin entered, i.e. on the
+# command line or in /etc/csf/, where a /0 mask is allowed. Do not use it for
+# downloaded data, log lines or csf.ignore, where it would ignore everyone
+our $LOCALIP = {allow_zero_mask => 1};
+
 our (%accounttracking, %adb, %adf, %ads, %apache401, %apache403, %apache404,
      %blockedips, %blocklists, %cfblocks, %config, %cpanelalert,
 	 %cpanelalertusers, %cpconfig, %cxsports, %db, %dirwatchfile, %forks,
@@ -5817,7 +5822,7 @@ sub countrycode {
 					if ($line eq "") {next}
 					if ($line =~ /^\s*\#|Include/) {next}
 					my ($ip,undef) = split (/\s/,$line,2);
-					my $status = checkip(\$ip);
+					my $status = checkip(\$ip,$LOCALIP);
 					if ($status == 4) {print $SMTPAUTH "$ip\n"}
 					elsif ($status == 6) {print $SMTPAUTH "\"$ip\"\n"}
 				}
@@ -8326,7 +8331,7 @@ sub ipblock {
 	if ($logs) {$report[6] = "$logs"} else {$report[6] = " "}
 	if ($active) {$report[7] = "$active"}
 
-	my $ipv = checkip(\$ip);
+	my $ipv = checkip(\$ip,$LOCALIP);
 	unless ($ipv) {return 1}
 	my (undef,$iscidr) = split(/\//,$ip);
 	if ($iscidr and !$cluster and ($active ne "CT_SUBNET_LIMIT")) {
@@ -8589,7 +8594,7 @@ sub ipblock {
 				if ($config{DROP_IP_LOGGING}) {$dropin = "LOGDROPIN"}
 				if ($config{DROP_OUT_LOGGING}) {$dropout = "LOGDROPOUT"}
 				if ($timeout < 2) {$timeout = 3600}
-				my $iptype = checkip(\$ip);
+				my $iptype = checkip(\$ip,$LOCALIP);
 
 				if ($inout =~ /in/) {
 					if ($port) {
@@ -8680,7 +8685,7 @@ sub ipunblock {
 						$logmess = "(too many temporary bans in list)";
 					}
 					my ($time,$ip,$port,$inout,$timeout,$message) = split(/\|/,$line);
-					my $iptype = checkip(\$ip);
+					my $iptype = checkip(\$ip,$LOCALIP);
 					if ((((time - $time) >= $timeout) and $ip) or $unblock) {
 						my $dropin = $config{DROP};
 						my $dropout = $config{DROP_OUT};
@@ -8785,7 +8790,7 @@ sub ipunblock {
 				my @newdata;
 				foreach my $line (@data) {
 					my ($time,$ip,$port,$inout,$timeout,$message) = split(/\|/,$line);
-					my $iptype = checkip(\$ip);
+					my $iptype = checkip(\$ip,$LOCALIP);
 					if ((((time - $time) >= $timeout) and $ip)) {
 						if ($inout =~ /in/) {
 							if ($port) {
@@ -9335,7 +9340,7 @@ sub domessenger {
 	my $delete = shift;
 	my $ports = shift;
 	if ($ports eq "") {$ports = "$config{MESSENGER_HTTPS_IN},$config{MESSENGER_HTML_IN},$config{MESSENGER_TEXT_IN}"}
-	my $iptype = checkip(\$ip);
+	my $iptype = checkip(\$ip,$LOCALIP);
 
 	if ($config{CC_MESSENGER_ALLOW} or $config{CC_MESSENGER_DENY}) {
 		my ($cc,$asn) = iplookup($ip,1);
@@ -10365,7 +10370,7 @@ sub lfdserver {
 							my ($command,$ip,$perm,$ports,$inout,$timeout,$message) = split(/\s/,$decrypted,7);
 							if ($perm eq "") {$perm = 1}
 							if ($ports eq "*") {$ports = ""}
-							if (checkip(\$ip)) {$tip = iplookup($ip)}
+							if (checkip(\$ip,$LOCALIP)) {$tip = iplookup($ip)}
 							if ($message eq "") {$message = "Not provided - $tip"}
 
 							if ($command eq "D") {
@@ -10374,7 +10379,7 @@ sub lfdserver {
 							elsif ($command eq "TD") {
 								&ipblock($perm,"Cluster member $pip said, TEMPDENY $ip, Reason:[$message]",$ip,$ports,$inout,$timeout,1,"","LF_CLUSTER");
 							}
-							elsif ($command eq "A" and checkip(\$ip)) {
+							elsif ($command eq "A" and checkip(\$ip,$LOCALIP)) {
 								logfile("Cluster member $pip said, ALLOW $ip, [$message]");
 								&syscommand(__LINE__,"/usr/sbin/csf","-a",$ip,"Cluster member $pip said, ALLOW $ip, Reason:[$message]");
 							}
@@ -10382,12 +10387,12 @@ sub lfdserver {
 								logfile("Cluster member $pip said, TEMPALLOW $ip, Reason:[$message]");
 								&syscommand(__LINE__,"/usr/sbin/csf","-ta",$ip,$timeout,"-p",$ports,"-d",$inout,"Cluster member $pip said, TEMPALLOW $ip, Reason:[$message]");
 							}
-							elsif ($command eq "AR" and checkip(\$ip)) {
+							elsif ($command eq "AR" and checkip(\$ip,$LOCALIP)) {
 								logfile("Cluster member $pip said, REMOVE ALLOW $tip");
 								&syscommand(__LINE__,"/usr/sbin/csf","-ar",$ip);
 								&syscommand(__LINE__,"/usr/sbin/csf","-tr",$ip);
 							}
-							elsif ($command eq "R" and checkip(\$ip)) {
+							elsif ($command eq "R" and checkip(\$ip,$LOCALIP)) {
 								logfile("Cluster member $pip said, REMOVE DENY $tip");
 								&syscommand(__LINE__,"/usr/sbin/csf","-dr",$ip);
 								&syscommand(__LINE__,"/usr/sbin/csf","-tr",$ip);
@@ -11034,7 +11039,7 @@ sub allowip {
 		}
 		elsif ($ipd =~ /(\S+\/\d+)/) {
 			my $cidrhit = $1;
-			if (checkip(\$cidrhit)) {
+			if (checkip(\$cidrhit,$LOCALIP)) {
 				my $dcidr = Net::CIDR::Lite->new;
 				eval {local $SIG{__DIE__} = undef; $dcidr->add($cidrhit)};
 				if ($@) {logfile("Invalid CIDR in csf.allow: $cidrhit")}
