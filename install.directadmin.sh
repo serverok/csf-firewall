@@ -27,7 +27,7 @@ echo "Check we're running as root"
 if [ ! `id -u` = 0 ]; then
 	echo
 	echo "FAILED: You have to be logged in as root (UID:0) to install csf"
-	exit
+	exit 1
 fi
 echo
 
@@ -41,7 +41,7 @@ if [ "$RETURN" = 1 ]; then
 	echo
 	echo "FAILED: You MUST install the missing perl modules above before you can install csf. See /etc/csf/install.txt for installation details."
     echo
-	exit
+	exit 1
 else
     echo "...Perl modules OK"
     echo
