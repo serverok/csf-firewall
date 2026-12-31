@@ -678,9 +678,7 @@ EOF
 		chomp @readme;
 
 		foreach my $line (@readme) {
-			$line =~ s/\</\&lt\;/g;
-			$line =~ s/\>/\&gt\;/g;
-			print $line."\n";
+			print html($line)."\n";
 		}
 		print "</pre>\n";
 		&resize("bot",0);
@@ -1223,7 +1221,7 @@ EOF
 					print "<div class='$class'><b>$start</b> = <input type='text' value='********' size='14' disabled> (hidden restricted UI item)</div>\n";
 				}
 				elsif ($restricted{$cleanname}) {
-					print "<div class='$class'><b>$start</b> = <input type='text' onFocus='CSFexpand(this);' onkeyup='CSFexpand(this);' value='$end' size='$size' disabled> (restricted UI item)</div>\n";
+					print "<div class='$class'><b>$start</b> = <input type='text' onFocus='CSFexpand(this);' onkeyup='CSFexpand(this);' value='".html($end)."' size='$size' disabled> (restricted UI item)</div>\n";
 				} else {
 					if ($range eq "0-1") {
 						my $switch_checked_0 = "";
@@ -1251,7 +1249,7 @@ EOF
 						}
 						print "</select></div>\n";
 					} else {
-						print "<div class='$class'><b>$start</b> = <input type='text' onFocus='CSFexpand(this);' onkeyup='CSFexpand(this);' name='$name' value='$end' size='$size'>$showrange</div>\n";
+						print "<div class='$class'><b>$start</b> = <input type='text' onFocus='CSFexpand(this);' onkeyup='CSFexpand(this);' name='$name' value='".html($end)."' size='$size'>$showrange</div>\n";
 					}
 				}
 			} else {
@@ -2627,15 +2625,13 @@ sub editfile {
 		print "<form action='$script' method='post'>\n";
 		print "<input type='hidden' name='action' value='$save'>\n";
 		print "<input type='hidden' name='ace' value='1'>\n";
-		if ($extra) {print "<input type='hidden' name='$extra' value='$FORM{$extra}'>\n";}
+		if ($extra) {print "<input type='hidden' name='$extra' value='".html($FORM{$extra})."'>\n";}
 		print "<div id='editor' style='width:100%;height:500px;border: 1px solid #000;display:none;'>";
 		print "Loading...</div>\n";
 		print "<div id='textarea'><textarea class='textarea' name='formdata' id='formdata' style='width:100%;height:500px;border: 1px solid #000;font-family:\"Courier New\", Courier;font-size:14px;line-height:1.1' wrap='off'>";
 		print "# Do not remove or change this line as it is a safeguard for the UI editor\n";
 		foreach my $line (@confdata) {
-			$line =~ s/\</\&lt\;/g;
-			$line =~ s/\>/\&gt\;/g;
-			print $line."\n";
+			print html($line)."\n";
 		}
 		print "</textarea><br></div>\n";
 		print "<br><div class='text-center'><input type='submit' class='btn btn-default' value='Change'></div>\n";
@@ -2693,12 +2689,10 @@ EOF
 		print "<div class='panel-heading panel-heading-cxs'>Edit <code>$file</code></div>\n";
 		print "<div class='panel-body'>\n";
 		print "<input type='hidden' name='action' value='$save'>\n";
-		if ($extra) {print "<input type='hidden' name='$extra' value='$FORM{$extra}'>\n";}
+		if ($extra) {print "<input type='hidden' name='$extra' value='".html($FORM{$extra})."'>\n";}
 		print "<textarea class='textarea' name='formdata' style='width:100%;height:500px;border: 1px solid #000;' wrap='off'>";
 		foreach my $line (@confdata) {
-			$line =~ s/\</\&lt\;/g;
-			$line =~ s/\>/\&gt\;/g;
-			print $line."\n";
+			print html($line)."\n";
 		}
 		print "</textarea></div>\n";
 		print "<div class='panel-footer text-center'><input type='submit' class='btn btn-default' value='Change'></div>\n";
