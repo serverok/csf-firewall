@@ -105,6 +105,7 @@ sub urlgetTINY {
 	my $ua = HTTP::Tiny->new(
 		'agent' => $agent,
 		'timeout' => 300,
+		'verify_SSL' => 1,
 		'proxy' => $proxy
 		);
 	my $res;
@@ -261,7 +262,7 @@ sub binget {
 		$curlurl =~ s/(["\\])/\\$1/g;
 		$input = "url = \"$curlurl\"\n";
 		if ($file) {
-			@cmd = ($config{CURL},"-Lf","-m","120","-K","-","-o","$file\.tmp");
+			@cmd = ($config{CURL},"-sSLf","-m","120","-K","-","-o","$file\.tmp");
 		} else {
 			@cmd = ($config{CURL},"-sSLf","-m","120","-K","-");
 		}
