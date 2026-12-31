@@ -311,6 +311,7 @@ sub main {
 		if ($FORM{dur} eq "minutes") {$FORM{timeout} = $FORM{timeout} * 60}
 		if ($FORM{dur} eq "hours") {$FORM{timeout} = $FORM{timeout} * 60 * 60}
 		if ($FORM{dur} eq "days") {$FORM{timeout} = $FORM{timeout} * 60 * 60 * 24}
+		$FORM{ports} =~ s/\s//g;
 		if ($FORM{ports} eq "") {$FORM{ports} = "*"}
 		print "<div><p>Temporarily ".html($FORM{do})."ing $FORM{ip} for $FORM{timeout} seconds:</p>\n<pre class='comment' style='white-space: pre-wrap;'>\n";
 		if ($FORM{do} eq "block") {
@@ -976,6 +977,7 @@ EOF
 		if ($FORM{dur} eq "minutes") {$FORM{timeout} = $FORM{timeout} * 60}
 		if ($FORM{dur} eq "hours") {$FORM{timeout} = $FORM{timeout} * 60 * 60}
 		if ($FORM{dur} eq "days") {$FORM{timeout} = $FORM{timeout} * 60 * 60 * 24}
+		$FORM{ports} =~ s/\s//g;
 		if ($FORM{ports} eq "") {$FORM{ports} = "*"}
 		print "<div><p>cluster Temporarily ".html($FORM{do})."ing $FORM{ip} for $FORM{timeout} seconds:</p>\n<pre class='comment' style='white-space: pre-wrap;'>\n";
 		if ($FORM{do} eq "block") {

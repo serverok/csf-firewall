@@ -74,6 +74,9 @@ $slurpreg = ConfigServer::Slurp->slurpreg;
 $cleanreg = ConfigServer::Slurp->cleanreg;
 $faststart = 0;
 
+# Exit status, set to 1 if a command could not do what was asked
+our $exitcode = 0;
+
 &process_input;
 &load_config;
 
@@ -192,7 +195,7 @@ if (($input{command} eq "--start") or ($input{command} eq "-s") or ($input{comma
 	unless ($config{RESTRICT_SYSLOG}) {print "\n*WARNING* RESTRICT_SYSLOG is disabled. See SECURITY WARNING in /etc/csf/csf.conf.\n"}
 }
 
-exit 0;
+exit $exitcode;
 
 # end main
 ###############################################################################
@@ -358,6 +361,79 @@ sub process_input {
 	return;
 }
 # end process_input
+###############################################################################
+# start tempargs
+#
+# Read the arguments of the temporary allow and deny commands:
+#   ip [ttl] [-p ports] [-d direction] [comment]
+# Only a separate argument is an option. Text like "-p 22" within a comment is
+# not, as a comment can come from somewhere else, such as a cluster member.
+# Returns an empty list after it printed a message if an option is not valid
+sub tempargs {
+	my ($inout,@args) = @_;
+	if (@args == 1) {@args = split(/\s+/,$args[0])}
+
+	my $ip = shift @args;
+	my $timeout = 0;
+	my $port = "";
+	my @comment;
+
+	if ($args[0] =~ /^(\d+)(?:([mhd])[a-z]*)?$/i) {
+		$timeout = $1;
+		my $dur = lc $2;
+		if ($dur eq "m") {$timeout = $timeout * 60}
+		elsif ($dur eq "h") {$timeout = $timeout * 60 * 60}
+		elsif ($dur eq "d") {$timeout = $timeout * 60 * 60 * 24}
+		shift @args;
+	}
+
+	while (@args) {
+		my $arg = shift @args;
+		if ($arg =~ /^-([pd])\s*(\S*)$/) {
+			my $option = $1;
+			my $value = $2;
+			if ($value eq "") {
+				unless (@args) {
+					print "csf: failed: option -$option needs a value\n";
+					$exitcode = 1;
+					return;
+				}
+				$value = shift @args;
+			}
+			if ($option eq "d") {
+				$inout = lc $value;
+				unless ($inout =~ /\A(?:in|out|inout)\z/) {
+					print "csf: failed: [$value] is not a valid direction, use in, out or inout\n";
+					$exitcode = 1;
+					return;
+				}
+			} else {
+				my @items = grep {$_ ne ""} split(/\,/,$value);
+				if ($value ne "" and !@items) {@items = ($value)}
+				$port = join(",",@items);
+				foreach my $item (@items) {
+					my ($number,$proto) = split(/\;/,$item,2);
+					if ($item eq "*") {next}
+					unless (defined $proto) {$proto = "tcp"}
+					my $valid = 0;
+					if ($number =~ /\A\d{1,5}\z/) {$valid = ($number <= 65535)}
+					elsif ($number =~ /\A\w+\z/) {$valid = defined getservbyname($number,lc $proto)}
+					unless ($valid and $proto =~ /\A(?:tcp|udp|udplite|sctp|dccp)\z/i) {
+						print "csf: failed: [$item] is not a valid port, use for example 22 or 53;udp\n";
+						$exitcode = 1;
+						return;
+					}
+				}
+			}
+		}
+		elsif ($arg ne "") {push @comment, $arg}
+	}
+	my $comment = join(" ",@comment);
+	$comment =~ s/^\s+|\s+$//g;
+
+	return ($ip,$timeout,$port,$inout,$comment);
+}
+# end tempargs
 ###############################################################################
 # start dostatus
 sub dostatus {
@@ -593,6 +669,7 @@ sub doclusterdeny {
 
 	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -603,49 +680,28 @@ sub doclusterdeny {
 ###############################################################################
 # start doclustertempdeny
 sub doclustertempdeny {
-	my ($ip,$timeout,$portdir) = split(/\s/,$input{argument},3);
-	my $inout = "in";
-	my $ports = "";
+	my ($ip,$timeout,$ports,$inout,$comment) = &tempargs("in",@ARGV[1..$#ARGV]);
+	unless (defined $ip) {return}
 	my $perm = 0;
-	if ($timeout =~ /^(\d*)(m|h|d)/i) {
-		my $secs = $1;
-		my $dur = $2;
-		if ($dur eq "m") {$timeout = $secs * 60}
-		elsif ($dur eq "h") {$timeout = $secs * 60 * 60}
-		elsif ($dur eq "d") {$timeout = $secs * 60 * 60 * 24}
-		else {$timeout = $secs}
-	}
-
 	my $iptype = checkip(\$ip,$LOCALIP);
 	if ($iptype == 6 and !$config{IPV6}) {
 		print "failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
+		$exitcode = 1;
 	}
 
 	unless ($iptype) {
 		print "csf: [$ip] is not a valid PUBLIC IP\n";
+		$exitcode = 1;
 		return;
 	}
 
-	if ($timeout =~ /\D/) {
-		$portdir = join(" ",$timeout,$portdir);
-		$timeout = 0;
-	}
-
-	if ($portdir =~ /\-d\s*out/i) {$inout = "out"}
-	if ($portdir =~ /\-d\s*inout/i) {$inout = "inout"}
-	if ($portdir =~ /\-p\s*([\w\,\*\;]+)/) {$ports = $1}
-	my $comment = $portdir;
-	$comment =~ s/\-d\s*out//ig;
-	$comment =~ s/\-d\s*inout//ig;
-	$comment =~ s/\-d\s*in//ig;
-	$comment =~ s/\-p\s*[\w\,\*\;]+//ig;
-	$comment =~ s/^\s*|\s*$//g;
 	if ($comment eq "") {$comment = "Manually added: ".iplookup($ip)}
 	if ($timeout < 2) {$timeout = 3600}
 	if ($ports eq "") {$ports = "*"}
 
 	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -660,6 +716,7 @@ sub doclusterrm {
 
 	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -674,6 +731,7 @@ sub doclusterarm {
 
 	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -688,6 +746,7 @@ sub doclusterallow {
 
 	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -698,49 +757,28 @@ sub doclusterallow {
 ###############################################################################
 # start doclustertempallow
 sub doclustertempallow {
-	my ($ip,$timeout,$portdir) = split(/\s/,$input{argument},3);
-	my $inout = "in";
-	my $ports = "";
+	my ($ip,$timeout,$ports,$inout,$comment) = &tempargs("in",@ARGV[1..$#ARGV]);
+	unless (defined $ip) {return}
 	my $perm = 0;
-	if ($timeout =~ /^(\d*)(m|h|d)/i) {
-		my $secs = $1;
-		my $dur = $2;
-		if ($dur eq "m") {$timeout = $secs * 60}
-		elsif ($dur eq "h") {$timeout = $secs * 60 * 60}
-		elsif ($dur eq "d") {$timeout = $secs * 60 * 60 * 24}
-		else {$timeout = $secs}
-	}
-
 	my $iptype = checkip(\$ip,$LOCALIP);
 	if ($iptype == 6 and !$config{IPV6}) {
 		print "failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
+		$exitcode = 1;
 	}
 
 	unless ($iptype) {
 		print "csf: [$ip] is not a valid PUBLIC IP\n";
+		$exitcode = 1;
 		return;
 	}
 
-	if ($timeout =~ /\D/) {
-		$portdir = join(" ",$timeout,$portdir);
-		$timeout = 0;
-	}
-
-	if ($portdir =~ /\-d\s*out/i) {$inout = "out"}
-	if ($portdir =~ /\-d\s*inout/i) {$inout = "inout"}
-	if ($portdir =~ /\-p\s*([\w\,\*\;]+)/) {$ports = $1}
-	my $comment = $portdir;
-	$comment =~ s/\-d\s*out//ig;
-	$comment =~ s/\-d\s*inout//ig;
-	$comment =~ s/\-d\s*in//ig;
-	$comment =~ s/\-p\s*[\w\,\*\;]+//ig;
-	$comment =~ s/^\s*|\s*$//g;
 	if ($comment eq "") {$comment = "Manually added: ".iplookup($ip)}
 	if ($timeout < 2) {$timeout = 3600}
 	if ($ports eq "") {$ports = "*"}
 
 	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -755,6 +793,7 @@ sub doclusterignore {
 
 	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -769,6 +808,7 @@ sub doclusterirm {
 
 	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -793,6 +833,7 @@ sub doclustergrep {
 	my $ip = $input{argument};
 	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -846,6 +887,7 @@ sub clustersend {
 		eval {$sock = IO::Socket::INET->new(PeerAddr => $cip, PeerPort => $config{CLUSTER_PORT}, LocalAddr => $localaddr, Timeout => '10') or print "Cluster error connecting to $cip: $!\n";};
 		unless (defined $sock) {
 			print "Failed to connect to $cip\n";
+			$exitcode = 1;
 		} else {
 			my $status = send($sock,$encrypted,0);
 			unless ($status) {
@@ -1468,21 +1510,25 @@ sub doadd {
 
 	if ($ips{$ip} or $ipscidr->find($ip) or $ipscidr6->find($ip)) {
 		print "add failed: $ip is one of this servers addresses!\n";
+		$exitcode = 1;
 		return;
 	}
 
 	if ($checkip == 6 and !$config{IPV6}) {
 		print "add failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
+		$exitcode = 1;
 		return;
 	}
 
 	if (!$checkip and !(($ip =~ /:|\|/) and ($ip =~ /=/))) {
 		print "add failed: [$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
 	if (!$checkip and !validrule($ip)) {
 		print "add failed: this is not a valid advanced rule\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -1557,21 +1603,25 @@ sub dodeny {
 
 	if ($ips{$ip} or $ipscidr->find($ip) or $ipscidr6->find($ip)) {
 		print "deny failed: [$ip] is one of this servers addresses!\n";
+		$exitcode = 1;
 		return;
 	}
 
 	if ($checkip == 6 and !$config{IPV6}) {
 		print "deny failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
+		$exitcode = 1;
 		return;
 	}
 
 	if (!$checkip and !(($ip =~ /:|\|/) and ($ip =~ /=/))) {
 		print "deny failed: [$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
 	if (!$checkip and !validrule($ip)) {
 		print "deny failed: this is not a valid advanced rule\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -1590,6 +1640,7 @@ sub dodeny {
 		checkip(\$ipd,$LOCALIP);
 		if ($ipd eq $ip) {
 			print "deny failed: $ip is in the allow file /etc/csf/csf.allow\n";
+			$exitcode = 1;
 			return;
 		}
 		elsif ($ipd =~ /(.*\/\d+)/) {
@@ -1599,6 +1650,7 @@ sub dodeny {
 				eval {local $SIG{__DIE__} = undef; $cidr->add($cidrhit)};
 				if ($cidr->find($ip)) {
 					print "deny failed: $ip is in the allow file /etc/csf/csf.allow\n";
+					$exitcode = 1;
 					return;
 				}
 			}
@@ -1620,6 +1672,7 @@ sub dodeny {
 		checkip(\$ipd,$LOCALIP);
 		if ($ipd eq $ip) {
 			print "deny failed: $ip is in the ignore file /etc/csf/csf.ignore\n";
+			$exitcode = 1;
 			return;
 		}
 		elsif ($ipd =~ /(.*\/\d+)/) {
@@ -1629,6 +1682,7 @@ sub dodeny {
 				eval {local $SIG{__DIE__} = undef; $cidr->add($cidrhit)};
 				if ($cidr->find($ip)) {
 					print "deny failed: $ip is in the ignore file /etc/csf/csf.ignore\n";
+					$exitcode = 1;
 					return;
 				}
 			}
@@ -1732,6 +1786,7 @@ sub dokill {
 
 	if (!$is_ip and !(($ip =~ /:|\|/) and ($ip =~ /=/))) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -1830,6 +1885,7 @@ sub doakill {
 
 	if (!checkip(\$ip,$LOCALIP) and !(($ip =~ /:|\|/) and ($ip =~ /=/))) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -3881,6 +3937,7 @@ sub doiplookup {
 		print iplookup($input{argument})."\n";
 	} else {
 		print "lookup failed: [$input{argument}] is not a valid PUBLIC IP\n";
+		$exitcode = 1;
 	}
 	return;
 }
@@ -4278,26 +4335,20 @@ $deny, $ip,                                   $ports,  $inout,$time,$message
 ###############################################################################
 # start dotempdeny
 sub dotempdeny {
-	my $cftemp = shift;
-	my ($ip,$timeout,$portdir) = split(/\s/,$input{argument},3);
-	my $inout = "in";
-	my $port = "";
-	if ($timeout =~ /^(\d*)(m|h|d)/i) {
-		my $secs = $1;
-		my $dur = $2;
-		if ($dur eq "m") {$timeout = $secs * 60}
-		elsif ($dur eq "h") {$timeout = $secs * 60 * 60}
-		elsif ($dur eq "d") {$timeout = $secs * 60 * 60 * 24}
-		else {$timeout = $secs}
-	}
-
+	my ($cftemp,@args) = @_;
+	unless (@args) {@args = @ARGV[1..$#ARGV]}
+	my ($ip,$timeout,$port,$inout,$comment) = &tempargs("in",@args);
+	unless (defined $ip) {return}
 	my $iptype = checkip(\$ip,$LOCALIP);
 	if ($iptype == 6 and !$config{IPV6}) {
 		print "failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
+		$exitcode = 1;
+		return;
 	}
 
 	unless ($iptype) {
 		print "csf: [$ip] is not a valid PUBLIC IP\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -4305,23 +4356,10 @@ sub dotempdeny {
 
 	if ($ips{$ip} or $ipscidr->find($ip) or $ipscidr6->find($ip)) {
 		print "deny failed: [$ip] is one of this servers addresses!\n";
+		$exitcode = 1;
 		return;
 	}
 
-	if ($timeout =~ /\D/) {
-		$portdir = join(" ",$timeout,$portdir);
-		$timeout = 0;
-	}
-
-	if ($portdir =~ /\-d\s*out/i) {$inout = "out"}
-	if ($portdir =~ /\-d\s*inout/i) {$inout = "inout"}
-	if ($portdir =~ /\-p\s*([\w\,\*\;]+)/) {$port = $1}
-	my $comment = $portdir;
-	$comment =~ s/\-d\s*out//ig;
-	$comment =~ s/\-d\s*inout//ig;
-	$comment =~ s/\-d\s*in//ig;
-	$comment =~ s/\-p\s*[\w\,\*\;]+//ig;
-	$comment =~ s/^\s*|\s*$//g;
 	if ($comment eq "") {$comment = "Manually added: ".iplookup($ip)}
 
 	my @deny = slurp("/etc/csf/csf.deny");
@@ -4416,43 +4454,22 @@ sub dotempdeny {
 ###############################################################################
 # start dotempallow
 sub dotempallow {
-	my $cftemp = shift;
-	my ($ip,$timeout,$portdir) = split(/\s/,$input{argument},3);
-	my $inout = "inout";
-	my $port = "";
-	if ($timeout =~ /^(\d*)(m|h|d)/i) {
-		my $secs = $1;
-		my $dur = $2;
-		if ($dur eq "m") {$timeout = $secs * 60}
-		elsif ($dur eq "h") {$timeout = $secs * 60 * 60}
-		elsif ($dur eq "d") {$timeout = $secs * 60 * 60 * 24}
-		else {$timeout = $secs}
-	}
-
+	my ($cftemp,@args) = @_;
+	unless (@args) {@args = @ARGV[1..$#ARGV]}
+	my ($ip,$timeout,$port,$inout,$comment) = &tempargs("inout",@args);
+	unless (defined $ip) {return}
 	my $iptype = checkip(\$ip,$LOCALIP);
 	if ($iptype == 6 and !$config{IPV6}) {
 		print "failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
+		$exitcode = 1;
+		return;
 	}
 
 	unless ($iptype) {
 		print "csf: [$ip] is not a valid PUBLIC IP\n";
+		$exitcode = 1;
 		return;
 	}
-	if ($timeout =~ /\D/) {
-		$portdir = join(" ",$timeout,$portdir);
-		$timeout = 0;
-	}
-
-	if ($portdir =~ /\-d\s*in/i) {$inout = "in"}
-	if ($portdir =~ /\-d\s*out/i) {$inout = "out"}
-	if ($portdir =~ /\-d\s*inout/i) {$inout = "inout"}
-	if ($portdir =~ /\-p\s*([\w\,\*\;]+)/) {$port = $1}
-	my $comment = $portdir;
-	$comment =~ s/\-d\s*out//ig;
-	$comment =~ s/\-d\s*inout//ig;
-	$comment =~ s/\-d\s*in//ig;
-	$comment =~ s/\-p\s*[\w\,\*\;]+//ig;
-	$comment =~ s/^\s*|\s*$//g;
 	if ($comment eq "") {$comment = "Manually added: ".iplookup($ip)}
 
 	my @allow = slurp("/etc/csf/csf.allow");
@@ -4550,10 +4567,12 @@ sub dotemprm {
 	my $iptype = checkip(\$ip,$LOCALIP);
 	if ($iptype == 6 and !$config{IPV6}) {
 		print "failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
+		$exitcode = 1;
 	}
 
 	unless ($iptype) {
 		print "csf: [$ip] is not a valid PUBLIC IP\n";
+		$exitcode = 1;
 		return;
 	}
 	&getethdev;
@@ -4718,10 +4737,12 @@ sub dotemprmd {
 	my $iptype = checkip(\$ip,$LOCALIP);
 	if ($iptype == 6 and !$config{IPV6}) {
 		print "failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
+		$exitcode = 1;
 	}
 
 	unless ($iptype) {
 		print "csf: [$ip] is not a valid PUBLIC IP\n";
+		$exitcode = 1;
 		return;
 	}
 	&getethdev;
@@ -4819,10 +4840,12 @@ sub dotemprma {
 	my $iptype = checkip(\$ip,$LOCALIP);
 	if ($iptype == 6 and !$config{IPV6}) {
 		print "failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
+		$exitcode = 1;
 	}
 
 	unless ($iptype) {
 		print "csf: [$ip] is not a valid PUBLIC IP\n";
+		$exitcode = 1;
 		return;
 	}
 	&getethdev;
@@ -5054,6 +5077,7 @@ sub dotrace {
 	my $checkip = checkip(\$ip,$LOCALIP);
 	unless ($checkip) {
 		print "csf: [$ip] is not a valid PUBLIC IP\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -5537,14 +5561,13 @@ $ip,             $domain,             $mode,     $date,                    $comm
 			print "Invalid tempadd type, must be: [deny], or [allow]\n";
 			exit 1;
 		}
-		$input{argument} = "$value $config{CF_TEMP}";
 		if ($setting eq "deny") {
 			my $status = ConfigServer::CloudFlare::action("deny",$value,$mode,"",$valuemorelist,1);
-			&dotempdeny("cf");
+			&dotempdeny("cf",$value,$config{CF_TEMP});
 		}
 		elsif ($setting eq "allow") {
 			my $status = ConfigServer::CloudFlare::action("allow",$value,$mode,"",$valuemorelist,1);
-			&dotempallow("cf");
+			&dotempallow("cf",$value,$config{CF_TEMP});
 		}
 	}
 	else {
