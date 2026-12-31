@@ -42,6 +42,11 @@ my $config = ConfigServer::Config->loadconfig();
 $slurpreg = ConfigServer::Slurp->slurpreg;
 $cleanreg = ConfigServer::Slurp->cleanreg;
 
+# sshd logs the user name as the client sent it. A name such as
+# "x from 192.0.2.1 port 22" looks like an address, and would get that address
+# blocked. The real address is always the last one on the line
+my $sshdclient = qr/ from (\S+)(?: port \d+)?(?: ssh\d?)?(?: \[preauth\])?\s*$/;
+
 if (-e "/etc/wwwacct.conf") {
 	foreach my $line (slurp("/etc/wwwacct.conf")) {
 		$line =~ s/$cleanreg//g;
@@ -111,31 +116,31 @@ sub processline {
 		$ip =~ s/^::ffff://;
 		if (checkip(\$ip)) {return ("Failed SSH login from","$ip|$acc","sshd")} else {return}
 	}
-	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: Failed none for (\S*) from (\S+) port \S+/)) {
+	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: Failed none for (.*)$sshdclient/)) {
         my $ip = $4;
 		my $acc = $3;
 		$ip =~ s/^::ffff://;
 		if (checkip(\$ip)) {return ("Failed SSH login from","$ip|$acc","sshd")} else {return}
 	}
-	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: Failed password for (invalid user |illegal user )?(\S*) from (\S+)( port \S+ \S+\s*)?/)) {
+	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: Failed password for (invalid user |illegal user )?(.*)$sshdclient/)) {
         my $ip = $5;
 		my $acc = $4;
 		$ip =~ s/^::ffff://;
 		if (checkip(\$ip)) {return ("Failed SSH login from","$ip|$acc","sshd")} else {return}
 	}
-	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: Failed keyboard-interactive(\/pam)? for (invalid user )?(\S*) from (\S+) port \S+/)) {
+	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: Failed keyboard-interactive(\/pam)? for (invalid user )?(.*)$sshdclient/)) {
         my $ip = $6;
-		my $acc = $4;
+		my $acc = $5;
 		$ip =~ s/^::ffff://;
 		if (checkip(\$ip)) {return ("Failed SSH login from","$ip|$acc","sshd")} else {return}
 	}
-	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: Invalid user (\S*) from (\S+)/)) {
+	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: Invalid user (.*)$sshdclient/)) {
         my $ip = $4;
 		my $acc = $3;
 		$ip =~ s/^::ffff://;
 		if (checkip(\$ip)) {return ("Failed SSH login from","$ip|$acc","sshd")} else {return}
 	}
-	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: User (\S*) from (\S+)\s* not allowed because not listed in AllowUsers/)) {
+	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: User (.*) from (\S+)\s* not allowed because not listed in AllowUsers\s*$/)) {
         my $ip = $4;
 		my $acc = $3;
 		$ip =~ s/^::ffff://;
@@ -153,7 +158,7 @@ sub processline {
 		$ip =~ s/^::ffff://;
 		if (checkip(\$ip)) {return ("Failed SSH login from","$ip|$acc","sshd")} else {return}
 	}
-	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: error: maximum authentication attempts exceeded for (\S*) from (\S+)/)) {
+	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: error: maximum authentication attempts exceeded for (.*)$sshdclient/)) {
         my $ip = $4;
 		my $acc = "";
 		$ip =~ s/^::ffff://;
@@ -161,7 +166,7 @@ sub processline {
 	}
 
 #Debian/Ubuntu
-	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: Illegal user (\S*) from (\S+)/)) {
+	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: Illegal user (.*)$sshdclient/)) {
         my $ip = $4;
 		my $acc = $3;
 		$ip =~ s/^::ffff://;
@@ -169,7 +174,7 @@ sub processline {
 	}
 
 #Gentoo
-	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: error: PAM: Authentication failure for (\S*) from (\S+)/)) {
+	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: error: PAM: Authentication failure for (.*)$sshdclient/)) {
         my $ip = $4;
 		my $acc = $3;
 		$ip =~ s/^::ffff://;
