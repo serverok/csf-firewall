@@ -1323,11 +1323,12 @@ EOD
 				my $sanity_name = $start;
 				$name =~ s/\s/\_/g;
 				$sanity_name =~ s/\s//g;
-				if ($restricted{$sanity_name}) {
+				if ($restricted{$sanity_name} or !defined $FORM{$name}) {
 					print $OUT "$confdata[$x]\n";
 				} else {
-					print $OUT "$start= \"$FORM{$name}\"\n";
 					$end = $FORM{$name};
+					$end =~ s/[\x00-\x1F\x7F]//g;
+					print $OUT "$start= \"$end\"\n";
 				}
 			} else {
 				print $OUT "$confdata[$x]\n";
@@ -1471,6 +1472,7 @@ EOD
 			if ($key =~ /^ip_(.*)/) {
 				my $ip = $1;
 				$ip =~ s/\_/\./g;
+				unless (checkip(\$ip)) {next}
 				print $OUT "$ip\n";
 			}
 		}
