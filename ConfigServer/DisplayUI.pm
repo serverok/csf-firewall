@@ -38,6 +38,7 @@ use ConfigServer::Service;
 use ConfigServer::RBLCheck;
 use ConfigServer::GetEthDev;
 use ConfigServer::Slurp qw(slurp);
+use ConfigServer::Escape qw(html uri);
 
 use Exporter qw(import);
 our $VERSION     = 1.01;
@@ -105,13 +106,13 @@ sub main {
 	if ($FORM{ip} ne "") {$FORM{ip} =~ s/(^\s+)|(\s+$)//g}
 
 	if (($FORM{ip} ne "") and ($FORM{ip} ne "all") and (!checkip(\$FORM{ip},{allow_zero_mask => 1}))) {
-		print "[$FORM{ip}] is not a valid IP/CIDR";
+		print "[".html($FORM{ip})."] is not a valid IP/CIDR";
 	}
 	elsif (($FORM{ignorefile} ne "") and ($FORM{ignorefile} =~ /[^\w\.]/)) {
-		print "[$FORM{ignorefile}] is not a valid file";
+		print "[".html($FORM{ignorefile})."] is not a valid file";
 	}
 	elsif (($FORM{template} ne "") and ($FORM{template} =~ /[^\w\.]/)) {
-		print "[$FORM{template}] is not a valid file";
+		print "[".html($FORM{template})."] is not a valid file";
 	}
 	elsif ($FORM{action} eq "manualcheck") {
 		print "<div><p>Checking version...</p>\n\n";
@@ -218,6 +219,8 @@ sub main {
 		foreach my $line (reverse @deny) {
 			if ($line eq "") {next}
 			my ($time,$ip,$port,$inout,$timeout,$message) = split(/\|/,$line);
+			my $ipuri = uri($ip);
+			($ip,$port,$inout,$message) = map {html($_)} ($ip,$port,$inout,$message);
 			$time = $timeout - (time - $time);
 			if ($port eq "") {$port = "*"}
 			if ($inout eq "") {$inout = " *"}
@@ -233,8 +236,8 @@ sub main {
 				$mins = $mins < 1 ? '' : $mins . 'm ';
 				$time = $days . $hours . $mins . $secs . 's'; 
 			}
-			print "<tr><td style='white-space: nowrap;'><a class='btn btn-success' href='$script?action=temprmd&ip=$ip' data-tooltip='tooltip' title='Unblock $ip'><span class='glyphicon glyphicon-ok-circle'></span></a> \n";
-			print "<a class='btn btn-danger' href='$script?action=temptoperm&ip=$ip' data-tooltip='tooltip' title='Permanently block $ip'><span class='glyphicon glyphicon-ban-circle'></span></a></td>\n";
+			print "<tr><td style='white-space: nowrap;'><a class='btn btn-success' href='$script?action=temprmd&ip=$ipuri' data-tooltip='tooltip' title='Unblock $ip'><span class='glyphicon glyphicon-ok-circle'></span></a> \n";
+			print "<a class='btn btn-danger' href='$script?action=temptoperm&ip=$ipuri' data-tooltip='tooltip' title='Permanently block $ip'><span class='glyphicon glyphicon-ban-circle'></span></a></td>\n";
 			print "<td>DENY</td><td>$ip</td><td>$port</td><td>$inout</td><td>$time</td><td>$message</td></tr>\n";
 		}
 		my @allow;
@@ -248,6 +251,8 @@ sub main {
 		foreach my $line (@allow) {
 			if ($line eq "") {next}
 			my ($time,$ip,$port,$inout,$timeout,$message) = split(/\|/,$line);
+			my $ipuri = uri($ip);
+			($ip,$port,$inout,$message) = map {html($_)} ($ip,$port,$inout,$message);
 			$time = $timeout - (time - $time);
 			if ($port eq "") {$port = "*"}
 			if ($inout eq "") {$inout = " *"}
@@ -263,7 +268,7 @@ sub main {
 				$mins = $mins < 1 ? '' : $mins . 'm ';
 				$time = $days . $hours . $mins . $secs . 's'; 
 			}
-			print "<tr><td style='white-space: nowrap;'><a class='btn btn-success' href='$script?action=temprma&ip=$ip' data-tooltip='tooltip' title='Remove $ip'><span class='glyphicon glyphicon-ok-circle'></span></a> \n";
+			print "<tr><td style='white-space: nowrap;'><a class='btn btn-success' href='$script?action=temprma&ip=$ipuri' data-tooltip='tooltip' title='Remove $ip'><span class='glyphicon glyphicon-ok-circle'></span></a> \n";
 			print "<td>ALLOW</td><td>$ip</td><td>$port</td><td>$inout</td><td>$time</td><td>$message</td></tr>\n";
 		}
 		print "</table>\n";
@@ -307,7 +312,7 @@ sub main {
 		if ($FORM{dur} eq "hours") {$FORM{timeout} = $FORM{timeout} * 60 * 60}
 		if ($FORM{dur} eq "days") {$FORM{timeout} = $FORM{timeout} * 60 * 60 * 24}
 		if ($FORM{ports} eq "") {$FORM{ports} = "*"}
-		print "<div><p>Temporarily $FORM{do}ing $FORM{ip} for $FORM{timeout} seconds:</p>\n<pre class='comment' style='white-space: pre-wrap;'>\n";
+		print "<div><p>Temporarily ".html($FORM{do})."ing $FORM{ip} for $FORM{timeout} seconds:</p>\n<pre class='comment' style='white-space: pre-wrap;'>\n";
 		if ($FORM{do} eq "block") {
 			&printcmd("/usr/sbin/csf","-td",$FORM{ip},$FORM{timeout},"-p",$FORM{ports},$FORM{comment});
 		} else {
@@ -729,7 +734,7 @@ EOF
 		foreach my $option ("never","hourly","daily","weekly","monthly") {
 			if ($option eq $optionselected) {print "<option selected>$option</option>\n"} else {print "<option>$option</option>\n"}
 		}
-		print "</select> to the email address <input type='text' name='email' value='$email'> <input type='submit' class='btn btn-default' value='Schedule'></form></div>\n";
+		print "</select> to the email address <input type='text' name='email' value='".html($email)."'> <input type='submit' class='btn btn-default' value='Schedule'></form></div>\n";
 
 		print "<br><div><form action='$script' method='post'><input type='hidden' name='action' value='servercheck'><input type='submit' class='btn btn-default' value='Run Again'></form></div>\n";
 		print "<br><div><form action='$script' method='post'><input type='hidden' name='action' value='servercheck'><input type='hidden' name='verbose' value='1'><input type='submit' class='btn btn-default' value='Run Again and Display All Checks'></form></div>\n";
@@ -795,7 +800,7 @@ EOF
 		foreach my $option ("never","hourly","daily","weekly","monthly") {
 			if ($option eq $optionselected) {print "<option selected>$option</option>\n"} else {print "<option>$option</option>\n"}
 		}
-		print "</select> to the email address <input type='text' name='email' value='$email'> <input type='submit' class='btn btn-default' value='Schedule'></form></div>\n";
+		print "</select> to the email address <input type='text' name='email' value='".html($email)."'> <input type='submit' class='btn btn-default' value='Schedule'></form></div>\n";
 		&printreturn;
 	}
 	elsif ($FORM{action} eq "rblchecksave") {
@@ -938,13 +943,13 @@ EOF
 			if ($line =~ /^Temporary Blocks: IP:(\S+)\s*/) {$unblock = 1}
 			if ($line =~ /^csf.allow:\s(\S+)\s*/) {$unallow = 1}
 			if ($line =~ /^Temporary Allows: IP:(\S+)\s*/) {$unallow = 1}
-			print $_;
+			print html($line);
 		}
 		waitpid ($pid, 0);
 		print "</pre>\n<p>...<b>Done</b>.</p></div>\n";
 		&resize("bot",1);
-		if ($unblock) {print "<div><a class='btn btn-success' href='$script?action=kill&ip=$FORM{ip}'>Remove $FORM{ip} block</a></div>\n"}
-		if ($unallow) {print "<div><a class='btn btn-success' href='$script?action=killallow&ip=$FORM{ip}'>Remove $FORM{ip} allow</a></div>\n"}
+		if ($unblock) {print "<div><a class='btn btn-success' href='$script?action=kill&ip=".uri($FORM{ip})."\'>Remove $FORM{ip} block</a></div>\n"}
+		if ($unallow) {print "<div><a class='btn btn-success' href='$script?action=killallow&ip=".uri($FORM{ip})."\'>Remove $FORM{ip} allow</a></div>\n"}
 		&printreturn;
 	}
 	elsif ($FORM{action} eq "callow") {
@@ -969,25 +974,25 @@ EOF
 		&cloudflare;
 	}
 	elsif ($FORM{action} eq "cflist") {
-		print "<div class='panel panel-info'><div class='panel-heading'>CloudFlare list $FORM{type} rules for user(s) $FORM{domains}:</div>\n";
+		print "<div class='panel panel-info'><div class='panel-heading'>CloudFlare list ".html($FORM{type})." rules for user(s) ".html($FORM{domains}).":</div>\n";
 		print "<div class='panel-body'><pre class='comment' style='white-space: pre-wrap;'>";
 		&printcmd("/usr/sbin/csf","--cloudflare","list",$FORM{type},$FORM{domains});
 		print "</pre>\n</div></div>\n";
 	}
 	elsif ($FORM{action} eq "cftempdeny") {
-		print "<div class='panel panel-info'><div class='panel-heading'>CloudFlare $FORM{do} $FORM{target} for user(s) $FORM{domains}:</div>\n";
+		print "<div class='panel panel-info'><div class='panel-heading'>CloudFlare ".html($FORM{do})." ".html($FORM{target})." for user(s) ".html($FORM{domains}).":</div>\n";
 		print "<div class='panel-body'><pre class='comment' style='white-space: pre-wrap;'>\n";
 		&printcmd("/usr/sbin/csf","--cloudflare","tempadd",$FORM{do},$FORM{target},$FORM{domains});
 		print "</pre>\n</div></div>\n";
 	}
 	elsif ($FORM{action} eq "cfadd") {
-		print "<div class='panel panel-info'><div class='panel-heading'>CloudFlare Add $FORM{type} $FORM{target} for user(s) $FORM{domains}:</div>\n";
+		print "<div class='panel panel-info'><div class='panel-heading'>CloudFlare Add ".html($FORM{type})." ".html($FORM{target})." for user(s) ".html($FORM{domains}).":</div>\n";
 		print "<div class='panel-body'><pre class='comment' style='white-space: pre-wrap;'>";
 		&printcmd("/usr/sbin/csf","--cloudflare","add",$FORM{type},$FORM{target},$FORM{domains});
 		print "</pre>\n</div></div>\n";
 	}
 	elsif ($FORM{action} eq "cfremove") {
-		print "<div class='panel panel-info'><div class='panel-heading'>CloudFlare Delete $FORM{type} $FORM{target} for user(s) $FORM{domains}:</div>\n";
+		print "<div class='panel panel-info'><div class='panel-heading'>CloudFlare Delete ".html($FORM{type})." ".html($FORM{target})." for user(s) ".html($FORM{domains}).":</div>\n";
 		print "<div class='panel-body'><pre class='comment' style='white-space: pre-wrap;'>";
 		&printcmd("/usr/sbin/csf","--cloudflare","del", $FORM{target},$FORM{domains});
 		print "</pre>\n</div></div>\n";
@@ -1004,7 +1009,7 @@ EOF
 		if ($FORM{dur} eq "hours") {$FORM{timeout} = $FORM{timeout} * 60 * 60}
 		if ($FORM{dur} eq "days") {$FORM{timeout} = $FORM{timeout} * 60 * 60 * 24}
 		if ($FORM{ports} eq "") {$FORM{ports} = "*"}
-		print "<div><p>cluster Temporarily $FORM{do}ing $FORM{ip} for $FORM{timeout} seconds:</p>\n<pre class='comment' style='white-space: pre-wrap;'>\n";
+		print "<div><p>cluster Temporarily ".html($FORM{do})."ing $FORM{ip} for $FORM{timeout} seconds:</p>\n<pre class='comment' style='white-space: pre-wrap;'>\n";
 		if ($FORM{do} eq "block") {
 			&printcmd("/usr/sbin/csf","-ctd",$FORM{ip},$FORM{timeout},"-p",$FORM{ports},$FORM{comment});
 		} else {
@@ -1039,7 +1044,7 @@ EOF
 		my $unblock;
 		my $start = 0;
 		while (<$childout>) {
-			my $line = $_;
+			my $line = html($_);
 			if ($line =~ /^====/) {
 				if ($start) {
 					print "$line</pre><pre class='comment' style='white-space: pre-wrap;'>";
@@ -1069,7 +1074,7 @@ EOF
 			close ($IN);
 		}
 		if ($restricted{$FORM{option}}) {
-			print "<div>Option $FORM{option} cannot be set with RESTRICT_UI enabled</div>\n";
+			print "<div>Option ".html($FORM{option})." cannot be set with RESTRICT_UI enabled</div>\n";
 			exit;
 		}
 		print "<div><p>Cluster configuration option...</p>\n<pre class='comment' style='white-space: pre-wrap;'>\n";
@@ -1079,7 +1084,7 @@ EOF
 	}
 	elsif ($FORM{action} eq "crestart") {
 		print "<div><p>Cluster restart csf and lfd...</p>\n<pre class='comment' style='white-space: pre-wrap;'>\n";
-		&printcmd("/usr/sbin/csf --crestart");
+		&printcmd("/usr/sbin/csf","--crestart");
 		print "</pre>\n<p>...<b>Done</b>.</p></div>\n";
 		&printreturn;
 	}
@@ -1391,7 +1396,7 @@ EOD
 
 			print "<div class='pull-right'><button type='button' class='btn btn-primary glyphicon glyphicon-arrow-down' data-tooltip='tooltip' title='Expand All' onClick='\$(\".submenu\").show();'></button>\n";
 			print "<button type='button' class='btn btn-primary glyphicon glyphicon-arrow-up' data-tooltip='tooltip' title='Collapse All' onClick='\$(\".submenu\").hide();'></button></div>\n";
-			print "<h4>Last $config{ST_IPTABLES} iptables logs*, latest:<code>$from</code> oldest:<code>$to</code></h4><br />\n";
+			print "<h4>Last $config{ST_IPTABLES} iptables logs*, latest:<code>".html($from)."</code> oldest:<code>".html($to)."</code></h4><br />\n";
 			print "<table class='table table-bordered table-striped'>\n";
 			print "<thead><tr><th>Time</th><th width='50%'>From</th><th>Port</th><th>I/O</th><th width='50%'>To</th><th>Port</th><th>Proto</th></tr></thead>\n";
 			my $size = scalar @iptables;
@@ -1409,12 +1414,14 @@ EOD
 				if ($log =~ /DPT=(\d+)/) {$dpt = $1}
 				if ($log =~ /PROTO=(\S+)/) {$proto = $1}
 
+				if ($log =~ /^(\S+\s+\d+\s+\S+)/) {$time = $1}
+				($text,$log,$time,$in,$out,$src,$dst,$proto) = map {html($_)} ($text,$log,$time,$in,$out,$src,$dst,$proto);
+
 				if ($text ne "") {
 					$text =~ s/\(/\<br\>\(/g;
 					if ($in and $src) {$src = $text ; $dst .= " <br>(server)"}
 					elsif ($out and $dst) {$dst = $text ; $src .= " <br>(server)"}
 				}
-				if ($log =~ /^(\S+\s+\d+\s+\S+)/) {$time = $1}
 
 				$inout = "n/a";
 				if ($in) {$inout = "in"}
@@ -1422,9 +1429,6 @@ EOD
 
 				print "<tr><td style='white-space: nowrap;'><button type='button' class='btn btn-primary glyphicon glyphicon-resize-vertical' data-tooltip='tooltip' title='Toggle Info' onClick='\$(\"#s$divcnt\").toggle()'></button> $time</td><td>$src</td><td>$spt</td><td>$inout</td><td>$dst</td><td>$dpt</td><td>$proto</td></tr>\n";
 
-				$log =~ s/\&/\&amp\;/g;
-				$log =~ s/>/\&gt\;/g;
-				$log =~ s/</\&lt\;/g;
 				print "<tr style='display:none' class='submenu' id='s$divcnt'><td colspan='7'><span>$log</span></td></tr>\n";
 			}
 			print "</table>\n";
@@ -1669,7 +1673,7 @@ EOD
 	elsif ($FORM{action} eq "profilediff") {
 		my $profile1 = $FORM{profile1};
 		my $profile2 = $FORM{profile2};
-		$profile2 =~ s/\W/_/g;
+		$profile1 =~ s/\W/_/g;
 		$profile2 =~ s/\W/_/g;
 
 		print "<table class='table table-bordered table-striped'>\n";
@@ -1677,7 +1681,7 @@ EOD
 		my $pid = open3($childin, $childout, $childout, "/usr/sbin/csf","--profile","diff",$profile1,$profile2);
 		while (<$childout>) {
 			$_ =~ s/\[|\]//g;
-			my ($var,$p1,$p2) = split(/\s+/,$_);
+			my ($var,$p1,$p2) = map {html($_)} split(/\s+/,$_);
 			if ($var eq "") {
 				next;
 			}
@@ -1707,12 +1711,10 @@ EOD
 					if ($config{IPV6} and $ports{$protocol."6"}{$port}) {$fopen .= "/6"} else {$fopen .= "/-"}
 
 					my $fcmd = ($listen{$protocol}{$port}{$pid}{cmd});
-					$fcmd =~ s/\</\&lt;/g;
-					$fcmd =~ s/\&/\&amp;/g;
+					$fcmd = html($fcmd);
 
 					my $fexe = $listen{$protocol}{$port}{$pid}{exe};
-					$fexe =~ s/\</\&lt;/g;
-					$fexe =~ s/\&/\&amp;/g;
+					$fexe = html($fexe);
 
 					my $fconn = $listen{$protocol}{$port}{$pid}{conn};
 					print "<tr><td>$port</td><td>$protocol</td><td>$fopen</td><td>$fconn</td><td>$pid</td><td>$listen{$protocol}{$port}{$pid}{user}</td><td style='overflow: hidden;text-overflow: ellipsis; width:50%'>$fcmd</td><td style='overflow: hidden;text-overflow: ellipsis; width:50%'>$fexe</td></tr>\n";
@@ -2382,7 +2384,7 @@ sub printcmd {
 
 	my ($childin, $childout);
 	my $pid = open3($childin, $childout, $childout, @command);
-	while (<$childout>) {print $_}
+	while (<$childout>) {print html($_)}
 	waitpid ($pid, 0);
 
 	return;
