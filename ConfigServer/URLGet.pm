@@ -261,9 +261,9 @@ sub binget {
 		$curlurl =~ s/(["\\])/\\$1/g;
 		$input = "url = \"$curlurl\"\n";
 		if ($file) {
-			@cmd = ($config{CURL},"-kLf","-m","120","-K","-","-o","$file\.tmp");
+			@cmd = ($config{CURL},"-Lf","-m","120","-K","-","-o","$file\.tmp");
 		} else {
-			@cmd = ($config{CURL},"-sSkLf","-m","120","-K","-");
+			@cmd = ($config{CURL},"-sSLf","-m","120","-K","-");
 		}
 	}
 	elsif (-e $config{WGET}) {
