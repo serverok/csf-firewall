@@ -188,8 +188,13 @@ sub cccheckip {
 sub validport {
 	my $port = shift;
 	if (!defined $port or length($port) > 120) {return 0}
-	if ($port =~ /\A[A-Za-z0-9_,:\/][A-Za-z0-9_,:\/\-]*\z/) {return 1}
-	return 0;
+	unless ($port =~ /\A[A-Za-z0-9_,:\/][A-Za-z0-9_,:\/\-]*\z/) {return 0}
+
+	# iptables-restore does not load any rule of a list if one is not valid
+	foreach my $item (split(/[,:]/,$port)) {
+		if ($item =~ /\A\d+\z/ and $item > 65535) {return 0}
+	}
+	return 1;
 }
 # end validport
 ###############################################################################
