@@ -701,19 +701,6 @@ sub messengerv2 {
 	my $public_html = $homedir."/public_html";
 	my $error = &messengerfiles($uid,$gid,$homedir,"nobody","0711");
 	if ($error) {return (1, $error)}
-	unless (-e $public_html."/.htaccess") {
-		my $htaccess = <<'EOD';
-Require all granted
-DirectoryIndex index.php index.cgi index.html index.htm
-Options +FollowSymLinks +ExecCGI
-RewriteEngine On
-RewriteCond %{REQUEST_FILENAME} !-f
-RewriteCond %{REQUEST_FILENAME} !-d
-RewriteRule ^ /index.php [L,QSA]
-EOD
-		$error = &userfile($uid,$gid,$public_html."/.htaccess",$htaccess);
-		if ($error) {return (1, $error)}
-	}
 	open (my $OUT, ">", "/var/lib/csf/csf.conf");
 	flock ($OUT, LOCK_EX);
 
@@ -723,9 +710,7 @@ EOD
 		print $OUT "<VirtualHost *:$config{MESSENGER_HTML}>\n";
 		print $OUT " ServerName $hostname\n";
 		print $OUT " DocumentRoot $public_html\n";
-		print $OUT " <Directory \"$homedir\">\n";
-		print $OUT "  AllowOverride All\n";
-		print $OUT " </Directory>\n";
+		print $OUT &directoryblock($homedir,$public_html);
 		print $OUT " <IfModule suphp_module>\n";
 		print $OUT "   suPHP_UserGroup $config{MESSENGER_USER} $config{MESSENGER_USER}\n";
 		print $OUT " </IfModule>\n";
@@ -812,9 +797,7 @@ EOD
 			print $OUT " ServerName $hostname\n";
 			print $OUT " DocumentRoot $public_html\n";
 			print $OUT " UseCanonicalName Off\n";
-			print $OUT " <Directory \"$homedir\">\n";
-			print $OUT "  AllowOverride All\n";
-			print $OUT " </Directory>\n";
+			print $OUT &directoryblock($homedir,$public_html);
 			print $OUT " <IfModule suphp_module>\n";
 			print $OUT "   suPHP_UserGroup $config{MESSENGER_USER} $config{MESSENGER_USER}\n";
 			print $OUT " </IfModule>\n";
@@ -852,9 +835,7 @@ EOD
 				print $OUT " ServerAlias $ssldomains{$key}{aliases}\n";
 				print $OUT " DocumentRoot $public_html\n";
 				print $OUT " UseCanonicalName Off\n";
-				print $OUT " <Directory \"$homedir\">\n";
-				print $OUT "  AllowOverride All\n";
-				print $OUT " </Directory>\n";
+				print $OUT &directoryblock($homedir,$public_html);
 				print $OUT " <IfModule suphp_module>\n";
 				print $OUT "   suPHP_UserGroup $config{MESSENGER_USER} $config{MESSENGER_USER}\n";
 				print $OUT " </IfModule>\n";
@@ -910,6 +891,36 @@ EOD
 }
 # end messengerv2
 ###############################################################################
+# start directoryblock
+#
+# Apache settings for the MESSENGERV2 pages, the same as in tpl/apache.http.txt
+sub directoryblock {
+	my $homedir = shift;
+	my $public_html = shift;
+	return <<"EOD";
+ <IfModule userdir_module>
+  UserDir disabled
+ </IfModule>
+ <Directory "$homedir">
+  AllowOverride None
+  Options -ExecCGI -Includes -IncludesNOEXEC -Indexes -MultiViews -FollowSymLinks +SymLinksIfOwnerMatch
+ </Directory>
+ <Directory "$public_html">
+  AllowOverride None
+  Options -ExecCGI -Includes -IncludesNOEXEC -Indexes -MultiViews -FollowSymLinks +SymLinksIfOwnerMatch
+  Require all granted
+  DirectoryIndex index.php index.html index.htm
+  <IfModule rewrite_module>
+   RewriteEngine On
+   RewriteCond \%{REQUEST_FILENAME} !-f
+   RewriteCond \%{REQUEST_FILENAME} !-d
+   RewriteRule ^ /index.php [L,QSA]
+  </IfModule>
+ </Directory>
+EOD
+}
+# end directoryblock
+###############################################################################
 # start messengerv3
 sub messengerv3 {
 	my (undef,undef,$uid,$gid,undef,undef,undef,$homedir) = getpwnam($config{MESSENGER_USER});
@@ -922,11 +933,19 @@ sub messengerv3 {
 	my $public_html = $homedir."/public_html";
 	my $error = &messengerfiles($uid,$gid,$homedir,$config{MESSENGERV3GROUP},$config{MESSENGERV3PERMS});
 	if ($error) {return (1, $error)}
-	unless (-e $public_html."/.htaccess") {
+	if ($config{MESSENGERV3WEBSERVER} eq "apache") {
+		$webserver = "apache";
+	}
+	elsif ($config{MESSENGERV3WEBSERVER} eq "litespeed") {
+		$webserver = "litespeed";
+	}
+
+	# For Apache these settings are in the csf template instead, where only root
+	# can change them
+	if ($webserver eq "litespeed" and ! -e $public_html."/.htaccess") {
 		my $htaccess = <<'EOD';
 Require all granted
 DirectoryIndex index.php index.cgi index.html index.htm
-#Options +FollowSymLinks +ExecCGI
 RewriteEngine On
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d
@@ -934,12 +953,6 @@ RewriteRule ^ /index.php [L,QSA]
 EOD
 		$error = &userfile($uid,$gid,$public_html."/.htaccess",$htaccess);
 		if ($error) {return (1, $error)}
-	}
-	if ($config{MESSENGERV3WEBSERVER} eq "apache") {
-		$webserver = "apache";
-	}
-	elsif ($config{MESSENGERV3WEBSERVER} eq "litespeed") {
-		$webserver = "litespeed";
 	}
 
 	open (my $OUT, ">", "/var/lib/csf/csf.conf");

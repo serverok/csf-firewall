@@ -7,7 +7,7 @@ listener csf {
 # Virtualhost start - do not remove this line
 virtualHost csf {
 	vhRoot [DIRECTORY]
-	allowSymbolLink 1 
+	allowSymbolLink 2
 	enableScript 1 
 	restrained 1
 	docRoot [DOCUMENTROOT]
