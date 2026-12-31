@@ -479,11 +479,7 @@ EOF
 					my ($childin, $childout);
 					my $pid = open3($childin, $childout, $childout,$config{TAIL},"-$FORM{lines}",$logfile);
 					while (<$childout>) {
-						my $line = $_;
-						$line =~ s/&/&amp;/g;
-						$line =~ s/</&lt;/g;
-						$line =~ s/>/&gt;/g;
-						print $line;
+						print html($_);
 					}
 					waitpid ($pid, 0);
 					alarm(0);
@@ -625,7 +621,7 @@ EOF
 		if ($FORM{grepZ}) {$grepbin = $config{ZGREP}}
 		if ($FORM{grepi}) {push @cmd, "-i"}
 		if ($FORM{grepE}) {push @cmd, "-E"}
-		push @cmd, $FORM{grep};
+		push @cmd, "--", $FORM{grep};
 
 		if (-z $logfile) {
 			print "<---- $logfile is currently empty ---->";
@@ -644,24 +640,11 @@ EOF
 							my $pid = open3($childin, $childout, $childout,$grepbin,@cmd,$file);
 							while (<$childout>) {
 								my $line = $_;
-								$line =~ s/&/&amp;/g;
-								$line =~ s/</&lt;/g;
-								$line =~ s/>/&gt;/g;
-								if ($FORM{grep} ne "") {
-									eval {
-										local $SIG{__DIE__} = undef;
-										if ($FORM{grepi}) {
-											$line =~ s/$FORM{grep}/<mark>$&<\/mark>/ig;
-										} else {
-											$line =~ s/$FORM{grep}/<mark>$&<\/mark>/g;
-										}
-									};
-								}
-								print $line;
+								print &highlight($line,$FORM{grep},$FORM{grepi});
 								$total += length $line;
 							}
 							waitpid ($pid, 0);
-							unless ($total) {print "<---- No matches found for \"$FORM{grep}\" in $file ---->\n"}
+							unless ($total) {print "<---- No matches found for \"".html($FORM{grep})."\" in $file ---->\n"}
 							alarm(0);
 						}
 					} else {
@@ -670,24 +653,11 @@ EOF
 						my $pid = open3($childin, $childout, $childout,$grepbin,@cmd,$logfile);
 						while (<$childout>) {
 							my $line = $_;
-							$line =~ s/&/&amp;/g;
-							$line =~ s/</&lt;/g;
-							$line =~ s/>/&gt;/g;
-							if ($FORM{grep} ne "") {
-								eval {
-									local $SIG{__DIE__} = undef;
-									if ($FORM{grepi}) {
-										$line =~ s/$FORM{grep}/<mark>$&<\/mark>/ig;
-									} else {
-										$line =~ s/$FORM{grep}/<mark>$&<\/mark>/g;
-									}
-								};
-							}
-							print $line;
+							print &highlight($line,$FORM{grep},$FORM{grepi});
 							$total += length $line;
 						}
 						waitpid ($pid, 0);
-						unless ($total) {print "<---- No matches found for \"$FORM{grep}\" in $logfile ---->\n"}
+						unless ($total) {print "<---- No matches found for \"".html($FORM{grep})."\" in $logfile ---->\n"}
 						alarm(0);
 					}
 				};
@@ -2390,6 +2360,33 @@ sub printcmd {
 	return;
 }
 # end printcmd
+###############################################################################
+# start highlight
+#
+# Escape a line of text and mark the parts that match the search expression
+sub highlight {
+	my $line = shift;
+	my $search = shift;
+	my $ignorecase = shift;
+	if ($search eq "") {return html($line)}
+
+	# grep accepts some expressions that perl does not
+	my $regex = eval {
+		local $SIG{__DIE__} = undef;
+		$ignorecase ? qr/$search/i : qr/$search/;
+	};
+	unless (defined $regex) {return html($line)}
+
+	my $output = "";
+	my $pos = 0;
+	while ($line =~ /$regex/g) {
+		if ($+[0] == $-[0]) {next}
+		$output .= html(substr($line,$pos,$-[0] - $pos))."<mark>".html(substr($line,$-[0],$+[0] - $-[0]))."</mark>";
+		$pos = $+[0];
+	}
+	return $output.html(substr($line,$pos));
+}
+# end highlight
 ###############################################################################
 # start getethdev
 sub getethdev {
