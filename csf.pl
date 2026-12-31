@@ -5457,9 +5457,28 @@ $fport,    $fopen,$fconn,$fpid,            $fcmd,                               
 ###############################################################################
 # start domessengerv2
 sub domessengerv2 {
-	print "csf - MESSENGERV2 /etc/apache2/conf.d/csf_messenger.conf regeneration:\n\n";
-	ConfigServer::Messenger::messengerv2();
-	print "\n...Done.\n";
+	my $version = 0;
+	if ($config{MESSENGERV3}) {$version = 3}
+	elsif ($config{MESSENGERV2}) {$version = 2}
+	unless ($config{MESSENGER} and $version) {
+		print "csf: failed: MESSENGER and either MESSENGERV2 or MESSENGERV3 must be enabled in csf.conf\n";
+		$exitcode = 1;
+		return;
+	}
+	print "csf - MESSENGERV$version web server configuration regeneration:\n\n";
+	my ($status,$reason) = ConfigServer::Messenger->init($version)->start();
+	if ($status) {
+		print "csf: failed: $reason\n";
+		$exitcode = 1;
+		return;
+	}
+	foreach my $file ("/var/lib/csf/messenger.error","/var/lib/csf/apachectl.error") {
+		unless (-e $file) {next}
+		print join("\n","csf: failed: the web server does not accept the configuration:",slurp($file))."\n";
+		$exitcode = 1;
+		return;
+	}
+	print "\n...Done, see /var/log/lfd.log.\n";
 	return;
 }
 # end domessengerv2

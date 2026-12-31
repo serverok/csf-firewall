@@ -169,7 +169,7 @@ OPTIONS
 	      current Configuration
 
        --mregen
-	      MESSENGERV2 /etc/apache2/conf.d/csf_messenger.conf regeneration. This will also gracefully restart httpd
+	      Regenerate the web server configuration of MESSENGERV2 or MESSENGERV3, whichever is enabled. This will also restart the web server
 
        --cloudflare [command]
 	      Commands for interacting with the CloudFlare firewall. See /etc/csf/readme.txt and CF_ENABLE for more detailed information
