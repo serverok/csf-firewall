@@ -382,7 +382,7 @@ sub messenger {
 							my $error;
 							my $success;
 							my $failure;
-							if (($type eq "HTML") and ($firstline =~ /^GET \/unblk\?g-recaptcha-response=(\S+)/i)) {
+							if (($type eq "HTML") and ($firstline =~ /^GET \/unblk\?g-recaptcha-response=([A-Za-z0-9_\-]+)(?:[&\s]|$)/i)) {
 								my $recv = $1;
 								my $status = 1;
 								my $text;
@@ -403,6 +403,7 @@ sub messenger {
 									$error .= "Unable to verify with Google reCAPTCHA";
 								} else {
 									my $resp  = JSON::Tiny::decode_json($text);
+									$resp->{hostname} =~ s/[^A-Za-z0-9\.:_\-]//g;
 									if ($resp->{success}) {
 										my $ip = $resp->{hostname};
 										unless ($ip =~ /^($ipv4reg|$ipv6reg)$/) {$ip = (getips($ip))[0]}

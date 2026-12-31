@@ -9217,11 +9217,17 @@ sub messengerrecaptcha {
 
 		if (-f "$homedir/unblock.txt") {
 			my @alert = slurp("/usr/local/csf/tpl/recaptcha.txt");
-			sysopen (my $UNBLOCK, "$homedir/unblock.txt", O_RDWR | O_CREAT);
+			# MESSENGER_USER controls this directory, so make sure that this is
+			# a plain file and not a link to a file that only root can change
+			sysopen (my $UNBLOCK, "$homedir/unblock.txt", O_RDWR | O_NOFOLLOW | O_NONBLOCK) or &childcleanup(__LINE__,"*Error* Cannot open $homedir/unblock.txt: $!");
+			my $links = (stat($UNBLOCK))[3];
+			unless (-f _ and $links == 1) {&childcleanup(__LINE__,"*Error* $homedir/unblock.txt is not a plain file")}
 			flock($UNBLOCK, LOCK_EX);
 			while (my $line = <$UNBLOCK>) {
 				chomp $line;
 				my ($unblockip,$host,$hostip) = split(/;/,$line);
+				$host =~ s/[^A-Za-z0-9\.:_\-]//g;
+				$hostip =~ s/[^A-Fa-f0-9\.:]//g;
 				if (checkip(\$unblockip)) {
 					&logfile("reCAPTCHA: Unblocking client [$unblockip] on domain [$host ($hostip)]");
 					&syscommand(__LINE__,"/usr/sbin/csf","-dr",$unblockip);
