@@ -39,6 +39,7 @@ use ConfigServer::RBLCheck;
 use ConfigServer::GetEthDev;
 use ConfigServer::Slurp qw(slurp);
 use ConfigServer::Escape qw(html uri);
+use ConfigServer::Update;
 
 use Exporter qw(import);
 our $VERSION     = 1.01;
@@ -118,7 +119,7 @@ sub main {
 		print "<div><p>Checking version...</p>\n\n";
 		my ($upgrade, $actv) = &manualversion($myv);
 		if ($upgrade) {
-			print "<form action='$script' method='post'><button name='action' value='upgrade' type='submit' class='btn btn-default'>Upgrade csf</button> A new version of csf (v$actv) is available. Upgrading will retain your settings. <a href='https://$config{DOWNLOADSERVER}/csf/changelog.txt' target='_blank'>View ChangeLog</a></form>\n";
+			print "<form action='$script' method='post'><button name='action' value='upgrade' type='submit' class='btn btn-default'>Upgrade csf</button> A new version of csf (v$actv) is available. Upgrading will retain your settings. <a href='".html(ConfigServer::Update::changelog())."' target='_blank'>View ChangeLog</a></form>\n";
 		} else {
 			if ($actv ne "") {
 				print "<div class='bs-callout bs-callout-danger'>$actv</div>\n";
@@ -1952,25 +1953,19 @@ EOD
 		print "<div class='panel-heading panel-heading'>Nuclear Option:</div>\n";
 		print "<div class='panel-body'>";
 
-		my $time = time;
-		sysopen (my $REINSTALL, "/usr/src/reinstall_$time.sh", O_WRONLY | O_CREAT | O_TRUNC);
-		flock ($REINSTALL, LOCK_EX);
-		print $REINSTALL <<EOF;
-#!/usr/bin/bash
-bash /etc/csf/uninstall.sh
-cd /usr/src
-mv -fv csf.tgz csf.tgz.$time
-mv -fv csf csf.$time
-wget https://$config{DOWNLOADSERVER}/csf.tgz
-tar -xzf csf.tgz
-cd csf
-sh install.sh
-EOF
-		close ($REINSTALL);
 		&resize("top");
 		print "<pre class='comment' style='white-space: pre-wrap; height: 500px; overflow: auto; resize:both; clear:both' id='output'>\n";
-		&printcmd("bash","/usr/src/reinstall_$time.sh");
-		unlink "/usr/src/reinstall_$time.sh";
+		# Download first, so that a failure does not leave the server without csf
+		my ($newversion,$server) = ConfigServer::Update::latest($urlget);
+		my ($update,$error);
+		if (defined $newversion) {($update,$error) = ConfigServer::Update->fetch($urlget,$newversion,$server)} else {$error = $server}
+		if (defined $update) {
+			&printcmd("bash","/etc/csf/uninstall.sh");
+			$error = $update->install();
+			if ($error) {print html("FAILED: $error\n")}
+		} else {
+			print html("FAILED: $error. Nothing was changed\n");
+		}
 		print "</pre>\n";
 		&resize("bot",1);
 		print "</div>\n";
@@ -2111,7 +2106,7 @@ EOF
 		print "<thead><tr><th colspan='2'>Upgrade</th></tr></thead>";
 		my ($upgrade, $actv) = &csgetversion("csf",$myv);
 		if ($upgrade) {
-			print "<tr><td><button name='action' value='upgrade' type='submit' class='btn btn-default'>Upgrade csf</button></td><td style='width:100%'><b>A new version of csf (v$actv) is available. Upgrading will retain your settings<br><a href='https://$config{DOWNLOADSERVER}/csf/changelog.txt' target='_blank'>View ChangeLog</a></b></td></tr>\n";
+			print "<tr><td><button name='action' value='upgrade' type='submit' class='btn btn-default'>Upgrade csf</button></td><td style='width:100%'><b>A new version of csf (v$actv) is available. Upgrading will retain your settings<br><a href='".html(ConfigServer::Update::changelog())."' target='_blank'>View ChangeLog</a></b></td></tr>\n";
 		} else {
 			print "<tr><td><button name='action' value='manualcheck' type='submit' class='btn btn-default'>Manual Check</button></td><td>";
 			if ($actv ne "") {
@@ -2898,9 +2893,9 @@ sub csgetversion {
 		close ($VERSION);
 		chomp $newversion;
 		if ($newversion eq "") {
-			$newversion = "Failed to retrieve latest version from ConfigServer";
+			$newversion = "Failed to retrieve latest version from the download server";
 		} else {
-			$newversion = "Failed to retrieve latest version from ConfigServer: $newversion";
+			$newversion = "Failed to retrieve latest version from the download server: ".html($newversion);
 		}
 	}
 	elsif (-e "/var/lib/configserver/".$product.".txt") {
@@ -2910,10 +2905,10 @@ sub csgetversion {
 		close ($VERSION);
 		chomp $newversion;
 		if ($newversion eq "") {
-			$newversion = "Failed to retrieve latest version from ConfigServer";
+			$newversion = "Failed to retrieve latest version from the download server";
 		} else {
 			if ($newversion =~ /^[\d\.]*$/) {
-				if ($newversion > $current) {$upgrade = 1} else {$newversion = ""}
+				if (ConfigServer::Update::newer($newversion,$current)) {$upgrade = 1} else {$newversion = ""}
 			} else {$newversion = ""}
 		}
 	}
@@ -2924,12 +2919,12 @@ sub csgetversion {
 		close ($VERSION);
 		chomp $newversion;
 		if ($newversion eq "") {
-			$newversion = "Failed to retrieve latest version from ConfigServer";
+			$newversion = "Failed to retrieve latest version from the download server";
 		} else {
-			$newversion = "Failed to retrieve latest version from ConfigServer: $newversion";
+			$newversion = "Failed to retrieve latest version from the download server: ".html($newversion);
 		}
 	} else {
-		$newversion = "Failed to retrieve latest version from ConfigServer";
+		$newversion = "Failed to retrieve latest version from the download server";
 	}
 	return ($upgrade, $newversion);
 }
@@ -2938,12 +2933,10 @@ sub csgetversion {
 # start manualversion
 sub manualversion {
 	my $current = shift;
-	my $upgrade = 0;
-	my $url = "https://$config{DOWNLOADSERVER}/csf/version.txt";
-	if ($config{URLGET} == 1) {$url = "http://$config{DOWNLOADSERVER}/csf/version.txt";}
-	my ($status, $newversion) = $urlget->urlget($url);
-	if (!$status and $newversion ne "" and $newversion =~ /^[\d\.]*$/ and $newversion > $current) {$upgrade = 1} else {$newversion = ""}
-	return ($upgrade, $newversion);
+	my ($newversion,$error) = ConfigServer::Update::latest($urlget);
+	unless (defined $newversion) {return (0,"Unable to verify the latest version: ".html($error))}
+	if (ConfigServer::Update::newer($newversion,$current)) {return (1,$newversion)}
+	return (0,"");
 }
 # end manualversion
 ###############################################################################
