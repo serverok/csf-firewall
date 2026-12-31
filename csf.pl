@@ -43,6 +43,7 @@ use ConfigServer::GetEthDev;
 use ConfigServer::Sendmail;
 use ConfigServer::LookUpIP qw(iplookup);
 use ConfigServer::KernelHint qw(kernelhint);
+use ConfigServer::Update;
 
 umask(0177);
 
@@ -3838,68 +3839,68 @@ END
 ###############################################################################
 # start doupdate
 sub doupdate {
-	my $force = 0;
-	my $actv = "";
-	if ($input{command} eq "-uf") {
-		$force = 1;
-	} else {
-		my $url = "https://$config{DOWNLOADSERVER}/csf/version.txt";
-		if ($config{URLGET} == 1) {$url = "http://$config{DOWNLOADSERVER}/csf/version.txt";}
-		my ($status, $text) = $urlget->urlget($url);
-		if ($status) {print "Oops: $text\n"; exit 1}
-		$actv = $text;
+	my $force = ($input{command} eq "-uf") ? 1 : 0;
+	local $| = 1;
+
+	my ($actv,$server) = ConfigServer::Update::latest($urlget);
+	unless (defined $actv) {
+		print "Unable to verify the latest version of csf at this time: $server\n";
+		$exitcode = 1;
+		return;
+	}
+	unless ($force or ConfigServer::Update::newer($actv,$version)) {
+		if (-t STDOUT) {print "csf is already at the latest version: v$version\n"} ##no critic
+		return;
 	}
 
-	if ((($actv ne "") and ($actv =~ /^[\d\.]*$/)) or $force) {
-		if (($actv > $version) or $force) {
-			local $| = 1;
-
-			unless ($force) {print "Upgrading csf from v$version to $actv...\n"}
-			if (-e "/usr/src/csf.tgz") {unlink ("/usr/src/csf.tgz") or die $!}
-			print "Retrieving new csf package...\n";
-
-			my $url = "https://$config{DOWNLOADSERVER}/csf.tgz";
-			if ($config{URLGET} == 1) {$url = "http://$config{DOWNLOADSERVER}/csf.tgz";}
-			my ($status, $text) = $urlget->urlget($url,"/usr/src/csf.tgz");
-
-			if (! -z "/usr/src/csf/csf.tgz") {
-				print "\nUnpacking new csf package...\n";
-				system ("cd /usr/src ; tar -xzf csf.tgz ; cd csf ; sh install.sh");
-				print "\nTidying up...\n";
-				system ("rm -Rfv /usr/src/csf*");
-				print "\nRestarting csf and lfd...\n";
-				system ("/usr/sbin/csf -r");
-				ConfigServer::Service::restartlfd();
-				print "\n...All done.\n\nChangelog: https://$config{DOWNLOADSERVER}/csf/changelog.txt\n";
-			}
-		} else {
-			if (-t STDOUT) {print "csf is already at the latest version: v$version\n"} ##no critic
-		}
-	} else {
-		print "Unable to verify the latest version of csf at this time\n";
+	sysopen (my $LOCK, "/var/lib/csf/lock/update.lock", O_RDWR | O_CREAT) or &error(__LINE__,"Unable to open /var/lib/csf/lock/update.lock: $!");
+	unless (flock ($LOCK, LOCK_EX | LOCK_NB)) {
+		print "csf: failed: another update is running\n";
+		$exitcode = 1;
+		return;
 	}
+
+	if ($force) {print "Installing csf v$actv...\n"} else {print "Upgrading csf from v$version to v$actv...\n"}
+	print "Retrieving new csf package...\n";
+	my ($update,$error) = ConfigServer::Update->fetch($urlget,$actv,$server);
+	if (defined $update) {
+		print "\nInstalling new csf package...\n";
+		$error = $update->install();
+	}
+	else {$error .= ". Nothing was changed"}
+	if ($error) {
+		print "\ncsf: failed: $error\n";
+		$exitcode = 1;
+		return;
+	}
+
+	if (-e "/etc/csf/csf.disable") {
+		print "\n...All done. csf and lfd are disabled, so they were not started\n";
+		return;
+	}
+	print "\nRestarting csf and lfd...\n";
+	if (system ("/usr/sbin/csf","-r") != 0) {
+		print "\ncsf: failed: csf v$actv was installed, but did not start without errors. See the messages above\n";
+		$exitcode = 1;
+	}
+	ConfigServer::Service::restartlfd();
+	print "\n...All done.\n\nChangelog: ".ConfigServer::Update::changelog()."\n";
 	return;
 }
 # end doupdate
 ###############################################################################
 # start docheck
 sub docheck {
-	my $url = "https://$config{DOWNLOADSERVER}/csf/version.txt";
-	if ($config{URLGET} == 1) {$url = "http://$config{DOWNLOADSERVER}/csf/version.txt";}
-	my ($status, $text) = $urlget->urlget($url);
-	if ($status) {print "Oops: $text\n"; exit 1}
-
-	my $actv = $text;
-	my $up = 0;
-
-	if (($actv ne "") and ($actv =~ /^[\d\.]*$/)) {
-		if ($actv > $version) {
-			print "A newer version of csf is available - Current:v$version New:v$actv\n";
-		} else {
-			print "csf is already at the latest version: v$version\n";
-		}
+	my ($actv,$server) = ConfigServer::Update::latest($urlget);
+	unless (defined $actv) {
+		print "Unable to verify the latest version of csf at this time: $server\n";
+		$exitcode = 1;
+		return;
+	}
+	if (ConfigServer::Update::newer($actv,$version)) {
+		print "A newer version of csf is available - Current:v$version New:v$actv\n";
 	} else {
-		print "Unable to verify the latest version of csf at this time\n";
+		print "csf is already at the latest version: v$version\n";
 	}
 	return;
 }

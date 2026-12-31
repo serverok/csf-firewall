@@ -438,18 +438,9 @@ sub systemcmd {
 ###############################################################################
 ## start getdownloadserver
 sub getdownloadserver {
-	my @servers;
-	my $downloadservers = "/etc/csf/downloadservers";
-	my $chosen;
-	if (-e $downloadservers) {
-		foreach my $line (slurp($downloadservers)) {
-			$line =~ s/$cleanreg//g;
-			if ($line =~ /^download/) {push @servers, $line}
-		}
-		$chosen = $servers[rand @servers];
-	}
-##	if ($chosen eq "") {$chosen = "download.configserver.com"}
-	return $chosen;
+	require ConfigServer::Update;
+	my @servers = ConfigServer::Update::servers();
+	return $servers[0];
 }
 ## end getdownloadserver
 ###############################################################################

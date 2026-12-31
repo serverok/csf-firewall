@@ -1,1 +1,12 @@
-cdn.serverok.in
+# Servers to download csf from, in order of preference. One per line:
+#
+#   github.com/OWNER/REPOSITORY
+#       version.txt in the branch "main" has the latest version, and there is a
+#       tag with the name v[version], e.g. v15.00
+#
+#   HOST
+#       a server that has the files /csf/version.txt, /csf/changelog.txt and
+#       /csf.tgz
+#
+# This file is replaced when csf is updated
+github.com/serverok/csf-firewall
