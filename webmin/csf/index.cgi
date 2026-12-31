@@ -58,7 +58,9 @@ my @header;
 my @body;
 my @footer;
 my $bodytag;
-my $htmltag = " data-post='$FORM{action}' ";
+my $post = $FORM{action};
+$post =~ s/\W//g;
+my $htmltag = " data-post='$post' ";
 if (-e "/etc/csf/csf.header") {
 	open (my $HEADER, "<", "/etc/csf/csf.header");
 	flock ($HEADER, LOCK_SH);

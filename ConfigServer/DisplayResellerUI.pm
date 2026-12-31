@@ -31,6 +31,7 @@ use ConfigServer::Config;
 use ConfigServer::CheckIP qw(checkip);
 use ConfigServer::Sendmail;
 use ConfigServer::Logger;
+use ConfigServer::Escape qw(html);
 
 use Exporter qw(import);
 our $VERSION     = 1.01;
@@ -87,7 +88,7 @@ sub main {
 	if ($FORM{action} ne "" and !checkip(\$FORM{ip})) {
 		print "<table class='table table-bordered table-striped'>\n";
 		print "<tr><td>";
-		print "[$FORM{ip}] is not a valid IP address\n";
+		print "[".html($FORM{ip})."] is not a valid IP address\n";
 		print "</td></tr></table>\n";
 		print "<p><form action='$script' method='post'><input type='submit' class='btn btn-default' value='Return'></form></p>\n";
 	} else {
@@ -123,7 +124,7 @@ sub main {
 				}
 				ConfigServer::Logger::logfile("$panel Reseller [$ENV{REMOTE_USER}]: ALLOW $FORM{ip}");
 			}
-			print "<p><form action='$script' method='post'><input type='hidden' name='mobi' value='$FORM{mobi}'><input type='submit' class='btn btn-default' value='Return'></form></p>\n";
+			print "<p><form action='$script' method='post'><input type='hidden' name='mobi' value='".html($FORM{mobi})."'><input type='submit' class='btn btn-default' value='Return'></form></p>\n";
 		}
 		elsif ($FORM{action} eq "qdeny" and $rprivs{$ENV{REMOTE_USER}}{DENY}) {
 			if ($FORM{comment} eq "") {
@@ -157,7 +158,7 @@ sub main {
 				}
 				ConfigServer::Logger::logfile("$panel Reseller [$ENV{REMOTE_USER}]: DENY $FORM{ip}");
 			}
-			print "<p><form action='$script' method='post'><input type='hidden' name='mobi' value='$FORM{mobi}'><input type='submit' class='btn btn-default' value='Return'></form></p>\n";
+			print "<p><form action='$script' method='post'><input type='hidden' name='mobi' value='".html($FORM{mobi})."'><input type='submit' class='btn btn-default' value='Return'></form></p>\n";
 		}
 		elsif ($FORM{action} eq "qkill" and $rprivs{$ENV{REMOTE_USER}}{UNBLOCK}) {
 			my $text = "";
@@ -176,7 +177,7 @@ sub main {
 			my $text2 = &printcmd("/usr/sbin/csf","-tr",$FORM{ip});
 			print "</p>\n<p>...<b>Done</b>.</p>\n";
 			print "</td></tr></table>\n";
-			print "<p><form action='$script' method='post'><input type='hidden' name='mobi' value='$FORM{mobi}'><input type='submit' class='btn btn-default' value='Return'></form></p>\n";
+			print "<p><form action='$script' method='post'><input type='hidden' name='mobi' value='".html($FORM{mobi})."'><input type='submit' class='btn btn-default' value='Return'></form></p>\n";
 			if ($rprivs{$ENV{REMOTE_USER}}{ALERT}) {
 				open (my $IN, "<", "/usr/local/csf/tpl/reselleralert.txt");
 				flock ($IN, LOCK_SH);
@@ -208,7 +209,7 @@ sub main {
 		}
 		else {
 			print "<table class='table table-bordered table-striped'>\n";
-			print "<thead><tr><th align='left' colspan='2'>csf - ConfigServer Firewall options for $ENV{REMOTE_USER}</th></tr></thead>";
+			print "<thead><tr><th align='left' colspan='2'>csf - ConfigServer Firewall options for ".html($ENV{REMOTE_USER})."</th></tr></thead>";
 			if ($rprivs{$ENV{REMOTE_USER}}{ALLOW}) {print "<tr><td><form action='$script' method='post'><input type='hidden' name='action' value='qallow'><input type='submit' class='btn btn-default' value='Quick Allow'></td><td width='100%'>Allow IP address <input type='text' name='ip' id='allowip' value='' size='18' style='background-color: lightgreen'> through the firewall and add to the allow file (csf.allow).<br>Comment for Allow: <input type='text' name='comment' value='' size='30'> (required)</form></td></tr>\n"}
 			if ($rprivs{$ENV{REMOTE_USER}}{DENY}) {print "<tr><td><form action='$script' method='post'><input type='hidden' name='action' value='qdeny'><input type='submit' class='btn btn-default' value='Quick Deny'></td><td width='100%'>Block IP address <input type='text' name='ip' value='' size='18' style='background-color: pink'> in the firewall and add to the deny file (csf.deny).<br>Comment for Block: <input type='text' name='comment' value='' size='30'> (required)</form></td></tr>\n"}
 			if ($rprivs{$ENV{REMOTE_USER}}{UNBLOCK}) {print "<tr><td><form action='$script' method='post'><input type='hidden' name='action' value='qkill'><input type='submit' class='btn btn-default' value='Quick Unblock'></td><td width='100%'>Remove IP address <input type='text' name='ip' value='' size='18'> from the firewall (temp and perm blocks)</form></td></tr>\n"}
@@ -231,7 +232,7 @@ sub printcmd {
 	my $text;
 	my ($childin, $childout);
 	my $pid = open3($childin, $childout, $childout, @command);
-	while (<$childout>) {print $_ ; $text .= $_}
+	while (<$childout>) {print html($_) ; $text .= $_}
 	waitpid ($pid, 0);
 	return $text;
 }
