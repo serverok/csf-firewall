@@ -87,6 +87,7 @@ if (-e "/etc/csf/csf.disable") {
 
 if (-e "/etc/csf/csf.error") {
 	print "\nError: You have an unresolved error when starting csf. You need to restart csf successfully before starting lfd (see /etc/csf/csf.error)\n";
+	print join("\n",slurp("/etc/csf/csf.error"))."\n";
 	exit 1;
 }
 
@@ -207,7 +208,8 @@ $0 = "lfd - starting";
 $SIG{INT} = \&cleanup;
 $SIG{TERM} = \&cleanup;
 $SIG{HUP} = \&cleanup;
-$SIG{__DIE__} = sub {&cleanup(@_);};
+# $^S is true inside an eval, where the code that called it handles the error
+$SIG{__DIE__} = sub {return if $^S; &cleanup(@_);};
 $SIG{CHLD} = 'IGNORE';
 $SIG{PIPE} = 'IGNORE';
 
@@ -1181,7 +1183,7 @@ while (1)  {
 	}
 
 	if (-e "/etc/csf/csf.error") {
-		&cleanup(__LINE__,"*Error* You have an unresolved error when starting csf. You need to restart csf successfully before restarting lfd (see /etc/csf/csf.error). *lfd stopped*");
+		&cleanup(__LINE__,"*Error* You have an unresolved error when starting csf. You need to restart csf successfully before restarting lfd (see /etc/csf/csf.error). *lfd stopped* [".join(" ",slurp("/etc/csf/csf.error"))."]");
 	}
 	my $perms = sprintf "%04o", (stat("/etc/csf"))[2] & oct("07777");
 	if ($perms != "0600") {
@@ -8176,7 +8178,7 @@ sub iptablescmd {
 	}
 
 	if (-e "/etc/csf/csf.error") {
-		&cleanup(__LINE__,"*Error* csf reported an error (see /etc/csf/csf.error). *lfd stopped*");
+		&cleanup(__LINE__,"*Error* csf reported an error (see /etc/csf/csf.error). *lfd stopped* [".join(" ",slurp("/etc/csf/csf.error"))."]");
 		exit 1;
 	}
 
@@ -8256,7 +8258,7 @@ sub syscommand {
 	my @output;
 
 	if (-e "/etc/csf/csf.error") {
-		&cleanup(__LINE__,"*Error* csf reported an error (see /etc/csf/csf.error). *lfd stopped*");
+		&cleanup(__LINE__,"*Error* csf reported an error (see /etc/csf/csf.error). *lfd stopped* [".join(" ",slurp("/etc/csf/csf.error"))."]");
 		exit 1;
 	}
 
@@ -9214,7 +9216,7 @@ sub messengerrecaptcha {
 		$SIG{INT} = \&childcleanup;
 		$SIG{TERM} = \&childcleanup;
 		$SIG{HUP} = \&childcleanup;
-		$SIG{__DIE__} = sub {&childcleanup(@_);};
+		$SIG{__DIE__} = sub {return if $^S; &childcleanup(@_);};
 
 		if (-f "$homedir/unblock.txt") {
 			my @alert = slurp("/usr/local/csf/tpl/recaptcha.txt");
@@ -9321,7 +9323,7 @@ sub messenger {
 		$SIG{INT} = \&childcleanup;
 		$SIG{TERM} = \&childcleanup;
 		$SIG{HUP} = \&childcleanup;
-		$SIG{__DIE__} = sub {&childcleanup(@_);};
+		$SIG{__DIE__} = sub {return if $^S; &childcleanup(@_);};
 		$childproc = "Messenger ($type)";
 
 		my ($status,$reason) = $messenger1->start($port,$user,$type);
@@ -9497,7 +9499,7 @@ sub ui {
 		$SIG{INT} = \&childcleanup;
 		$SIG{TERM} = \&childcleanup;
 		$SIG{HUP} = \&childcleanup;
-		$SIG{__DIE__} = sub {&childcleanup(@_);};
+		$SIG{__DIE__} = sub {return if $^S; &childcleanup(@_);};
 		$childproc = "UI";
 
 		my @alert = slurp("/usr/local/csf/tpl/uialert.txt");
@@ -10384,7 +10386,7 @@ sub lfdserver {
 		$SIG{INT} = \&childcleanup;
 		$SIG{TERM} = \&childcleanup;
 		$SIG{HUP} = \&childcleanup;
-		$SIG{__DIE__} = sub {&childcleanup(@_);};
+		$SIG{__DIE__} = sub {return if $^S; &childcleanup(@_);};
 
 		my $server = IO::Socket::INET->new(
 			LocalPort => $config{CLUSTER_PORT},

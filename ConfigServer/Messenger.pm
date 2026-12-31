@@ -1153,10 +1153,15 @@ EOD
 	}
 
 	if ($config{MESSENGERV3TEST} ne "") {
-		my ($childin, $childout);
-		my $cmdpid = open3($childin, $childout, $childout, $config{MESSENGERV3TEST});
-		my @data = <$childout>;
-		waitpid ($cmdpid, 0);
+		my @data;
+		eval {
+			local $SIG{__DIE__} = undef;
+			my ($childin, $childout);
+			my $cmdpid = open3($childin, $childout, $childout, $config{MESSENGERV3TEST});
+			@data = <$childout>;
+			waitpid ($cmdpid, 0);
+		};
+		if ($@) {@data = ("Unable to run MESSENGERV3TEST [$config{MESSENGERV3TEST}]: $@")}
 
 		if (-e "/var/lib/csf/messenger.error") {unlink("/var/lib/csf/messenger.error")}
 		my $ok = 0;
