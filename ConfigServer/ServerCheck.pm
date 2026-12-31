@@ -259,7 +259,7 @@ sub firewallcheck {
 
 	$status = 0;
 	unless ($config{AUTO_UPDATES}) {$status = 1}
-	&addline($status,"AUTO_UPDATES option check","To keep csf up to date and secure you should enable AUTO_UPDATES. You should also monitor our <a href='http://blog.configserver.com' target='_blank'>blog</a>");
+	&addline($status,"AUTO_UPDATES option check","To keep csf up to date and secure you should enable AUTO_UPDATES. New versions are announced on <a href='https://github.com/serverok/csf-firewall/releases' target='_blank'>GitHub</a>");
 
 	$status = 0;
 	unless ($config{LF_DAEMON}) {$status = 1}
