@@ -44,6 +44,9 @@ sub getips {
 	my $hostname = shift;
 	my @ips;
 
+	# The host command would treat this as an option
+	if ($hostname =~ /^-/) {return}
+
 	if (-e $config{HOST} and -x $config{HOST}) {
 		my $cmdpid;
 		eval {

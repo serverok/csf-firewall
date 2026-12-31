@@ -29,7 +29,7 @@ use ConfigServer::Config;
 use Exporter qw(import);
 our $VERSION     = 1.04;
 our @ISA         = qw(Exporter);
-our @EXPORT_OK   = qw(checkip cccheckip validport validowner);
+our @EXPORT_OK   = qw(checkip cccheckip validport validowner validrule);
 
 my $ipv4reg = ConfigServer::Config->ipv4reg;
 my $ipv6reg = ConfigServer::Config->ipv6reg;
@@ -203,6 +203,19 @@ sub validowner {
 	return 0;
 }
 # end validowner
+###############################################################################
+# start validrule
+#
+# Does this contain only characters that can be part of an advanced rule, or of
+# the start of one such as "tcp|in|d=22|s="? No value may start with a dash.
+sub validrule {
+	my $rule = shift;
+	if (!defined $rule or length($rule) > 400) {return 0}
+	if ($rule =~ /[=,]-/) {return 0}
+	if ($rule =~ /\A[A-Za-z0-9_,\.:|=\/][A-Za-z0-9_,\.:|=\/\-]*\z/) {return 1}
+	return 0;
+}
+# end validrule
 ###############################################################################
 
 1;

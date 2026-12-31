@@ -29,7 +29,7 @@ use POSIX qw(:sys_wait_h sysconf strftime setsid);
 use Socket;
 use ConfigServer::Config;
 use ConfigServer::Slurp qw(slurp);
-use ConfigServer::CheckIP qw(checkip cccheckip validport validowner);
+use ConfigServer::CheckIP qw(checkip cccheckip validport validowner validrule);
 use ConfigServer::URLGet;
 use ConfigServer::GetIPs qw(getips);
 use ConfigServer::Service;
@@ -6899,6 +6899,10 @@ sub dyndns {
 			my $adport;
 			my ($fqdn,undef) = split(/\s/,$line,2);
 			if ($fqdn =~ /^(.*(s|d)=)(.*)$/) {$adport = $1; $fqdn = $3}
+			if ($adport and !validrule($adport)) {
+				&badrule($line,"DynDNS entry");
+				next;
+			}
 			my @results = getips($fqdn);
 			if (@results) {
 				foreach my $ip (@results) {
@@ -7027,6 +7031,10 @@ sub globaldyndns {
 			my $adport;
 			my ($fqdn,undef) = split(/\s/,$line,2);
 			if ($fqdn =~ /(.*:(s|d)=)(.*)$/) {$adport = $1; $fqdn = $3}
+			if ($adport and !validrule($adport)) {
+				&badrule($line,"Global DynDNS entry");
+				next;
+			}
 			my @results = getips($fqdn);
 			if (@results) {
 				foreach my $ip (@results) {

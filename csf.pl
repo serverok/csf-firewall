@@ -29,7 +29,7 @@ use Net::CIDR::Lite;
 use Socket;
 use ConfigServer::Config;
 use ConfigServer::Slurp qw(slurp);
-use ConfigServer::CheckIP qw(checkip cccheckip validport validowner);
+use ConfigServer::CheckIP qw(checkip cccheckip validport validowner validrule);
 use ConfigServer::Ports;
 use ConfigServer::URLGet;
 use ConfigServer::Sanity qw(sanity);
@@ -1472,6 +1472,11 @@ sub doadd {
 		return;
 	}
 
+	if (!$checkip and !validrule($ip)) {
+		print "add failed: this is not a valid advanced rule\n";
+		return;
+	}
+
 	my $hit;
 	my @deny = slurp("/etc/csf/csf.deny");
 	foreach my $line (@deny) {
@@ -1553,6 +1558,11 @@ sub dodeny {
 
 	if (!$checkip and !(($ip =~ /:|\|/) and ($ip =~ /=/))) {
 		print "deny failed: [$ip] is not a valid PUBLIC IP/CIDR\n";
+		return;
+	}
+
+	if (!$checkip and !validrule($ip)) {
+		print "deny failed: this is not a valid advanced rule\n";
 		return;
 	}
 
