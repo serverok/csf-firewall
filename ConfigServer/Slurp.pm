@@ -30,7 +30,7 @@ our $VERSION     = 1.02;
 our @ISA         = qw(Exporter);
 our @EXPORT_OK   = qw(slurp);
 
-our $slurpreg = qr/(?>\x0D\x0A?|[\x0A-\x0C\x85\x{2028}\x{2029}])/;
+our $slurpreg = qr/(?>\x0D\x0A?|[\x0A-\x0C])/;
 our $cleanreg = qr/(\r)|(\n)|(^\s+)|(\s+$)/;
 
 # end main

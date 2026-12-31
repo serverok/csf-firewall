@@ -342,6 +342,14 @@ sub load_config {
 ###############################################################################
 # start process_input
 sub process_input {
+	# Lists such as csf.allow have one entry per line, so a line break in an
+	# argument could add another entry
+	foreach my $arg (@ARGV) {
+		if ($arg =~ /[\x00-\x08\x0A-\x1F\x7F]/) {
+			print "csf: failed: arguments must not contain line breaks or control characters\n";
+			exit 1;
+		}
+	}
 	$input{command} = lc $ARGV[0];
 	for (my $x = 1;$x < @ARGV ;$x++) {
 		$input{argument} .= $ARGV[$x] . " ";
