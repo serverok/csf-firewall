@@ -11156,102 +11156,10 @@ sub faststart {
 	$faststart = 0;
 	my $verbose = 1;
 	if ($text =~ /^Blocklist \[CXS_/) {$verbose = 0}
-	if (@faststart4) {
-		if ($config{DEBUG} >= 1 and $verbose) {logfile("FASTSTART loading $text (IPv4)")};
-		my $status;
-		if ($config{VPS}) {$status = &fastvps(scalar @faststart4)}
-		if ($status) {
-			logfile($status);
-		} else {
-			&iptableslock("lock");
-			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, "$config{IPTABLES_RESTORE} $config{IPTABLESWAIT} -n");
-			print $childin "*filter\n".join("\n",@faststart4)."\nCOMMIT\n";
-			close $childin;
-			my @results = <$childout>;
-			waitpid ($cmdpid, 0);
-			chomp @results;
-			if ($results[0] =~ /# Warning: iptables-legacy tables present/) {shift @results}
-			if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
-				my $cmd;
-				if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart4[$1 - 1]}
-				logfile("*Error* FASTSTART: ($text IPv4) [$cmd] [$results[0]]");
-			}
-			&iptableslock("unlock",1);
-		}
-	}
-	if (@faststart4nat) {
-		if ($config{DEBUG} >= 1 and $verbose) {logfile("FASTSTART loading $text (IPv4 nat)")};
-		my $status;
-		if ($config{VPS}) {$status = &fastvps(scalar @faststart4nat)}
-		if ($status) {
-			logfile($status);
-		} else {
-			&iptableslock("lock");
-			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, "$config{IPTABLES_RESTORE} $config{IPTABLESWAIT} -n");
-			print $childin "*nat\n".join("\n",@faststart4nat)."\nCOMMIT\n";
-			close $childin;
-			my @results = <$childout>;
-			waitpid ($cmdpid, 0);
-			chomp @results;
-			if ($results[0] =~ /# Warning: iptables-legacy tables present/) {shift @results}
-			if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
-				my $cmd;
-				if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart4[$1 - 1]}
-				logfile("*Error* FASTSTART: ($text IPv4nat) [$cmd] [$results[0]]");
-			}
-			&iptableslock("unlock",1);
-		}
-	}
-	if (@faststart6) {
-		if ($config{DEBUG} >= 1 and $verbose) {logfile("FASTSTART loading $text (IPv6)")};
-		my $status;
-		if ($config{VPS}) {$status = &fastvps(scalar @faststart6)}
-		if ($status) {
-			logfile($status);
-		} else {
-			&iptableslock("lock");
-			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, "$config{IP6TABLES_RESTORE} $config{IPTABLESWAIT} -n");
-			print $childin "*filter\n".join("\n",@faststart6)."\nCOMMIT\n";
-			close $childin;
-			my @results = <$childout>;
-			waitpid ($cmdpid, 0);
-			chomp @results;
-			if ($results[0] =~ /# Warning: iptables-legacy tables present/) {shift @results}
-			if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
-				my $cmd;
-				if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart4[$1 - 1]}
-				logfile("*Error* FASTSTART: ($text IPv6) [$cmd] [$results[0]]");
-			}
-			&iptableslock("unlock",1);
-		}
-	}
-	if (@faststart6nat) {
-		if ($config{DEBUG} >= 1 and $verbose) {logfile("FASTSTART loading $text (IPv6 nat)")};
-		my $status;
-		if ($config{VPS}) {$status = &fastvps(scalar @faststart6nat)}
-		if ($status) {
-			logfile($status);
-		} else {
-			&iptableslock("lock");
-			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, "$config{IP6TABLES_RESTORE} $config{IPTABLESWAIT} -n");
-			print $childin "*nat\n".join("\n",@faststart6nat)."\nCOMMIT\n";
-			close $childin;
-			my @results = <$childout>;
-			waitpid ($cmdpid, 0);
-			chomp @results;
-			if ($results[0] =~ /# Warning: iptables-legacy tables present/) {shift @results}
-			if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
-				my $cmd;
-				if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart6[$1 - 1]}
-				logfile("*Error* FASTSTART: ($text IPv6nat) [$cmd] [$results[0]]");
-			}
-			&iptableslock("unlock",1);
-		}
-	}
+	if (@faststart4) {&restorerules($text,"IPv4","filter",$config{IPTABLES_RESTORE},$verbose,@faststart4)}
+	if (@faststart4nat) {&restorerules($text,"IPv4 nat","nat",$config{IPTABLES_RESTORE},$verbose,@faststart4nat)}
+	if (@faststart6) {&restorerules($text,"IPv6","filter",$config{IP6TABLES_RESTORE},$verbose,@faststart6)}
+	if (@faststart6nat) {&restorerules($text,"IPv6 nat","nat",$config{IP6TABLES_RESTORE},$verbose,@faststart6nat)}
 	if (@faststartipset) {
 		if ($config{DEBUG} >= 1 and $verbose) {logfile("FASTSTART loading $text (IPSET)")};
 		my ($childin, $childout);
@@ -11273,6 +11181,41 @@ sub faststart {
 	return;
 }
 # end faststart
+###############################################################################
+# start restorerules
+#
+# Load a list of rules with iptables-restore or ip6tables-restore
+sub restorerules {
+	my ($text,$type,$table,$binary,$verbose,@rules) = @_;
+
+	if ($config{DEBUG} >= 1 and $verbose) {logfile("FASTSTART loading $text ($type)")}
+	if ($config{VPS}) {
+		my $limit = &fastvps(scalar @rules);
+		if ($limit) {
+			logfile($limit);
+			return;
+		}
+	}
+	&iptableslock("lock");
+	my ($childin, $childout);
+	my $cmdpid = open3($childin, $childout, $childout, splitcmd("$binary $config{IPTABLESWAIT} -n"));
+	print $childin "*$table\n".join("\n",@rules)."\nCOMMIT\n";
+	close $childin;
+	my @results = <$childout>;
+	# With SIGCHLD ignored there is no exit status (-1)
+	my $status = (waitpid ($cmdpid, 0) > 0) ? $? : 0;
+	chomp @results;
+	if ($results[0] =~ /# Warning: iptables-legacy tables present/) {shift @results}
+	if ($status or grep {$_ =~ /^(iptables|ip6tables|xtables|Bad|Another|line \d+: \w+ failed)/} @results) {
+		my $cmd;
+		# The first line is the name of the table
+		if (join("\n",@results) =~ /\bline:? (\d+)/ and $1 > 1) {$cmd = $rules[$1 - 2]}
+		logfile("*Error* FASTSTART: ($text $type) [$cmd] [".join(" ",grep {$_ ne ""} @results[0..2])."]");
+	}
+	&iptableslock("unlock",1);
+	return;
+}
+# end restorerules
 ###############################################################################
 # start fastvps
 sub fastvps {
