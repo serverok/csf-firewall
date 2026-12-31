@@ -42,6 +42,11 @@ my $config = ConfigServer::Config->loadconfig();
 $slurpreg = ConfigServer::Slurp->slurpreg;
 $cleanreg = ConfigServer::Slurp->cleanreg;
 
+# sshd logs the user name as the client sent it. A name such as
+# "x from 192.0.2.1 port 22" looks like an address, and would get that address
+# blocked. The real address is always the last one on the line
+my $sshdclient = qr/ from (\S+)(?: port \d+)?(?: ssh\d?)?(?: \[preauth\])?\s*$/;
+
 if (-e "/etc/wwwacct.conf") {
 	foreach my $line (slurp("/etc/wwwacct.conf")) {
 		$line =~ s/$cleanreg//g;
@@ -105,55 +110,55 @@ sub processline {
 
 #openSSH
 #RH
-	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd\[\d+\]: pam_unix\(sshd:auth\): authentication failure; logname=\S* uid=\S* euid=\S* tty=\S* ruser=\S* rhost=(\S+)\s+(user=(\S+))?/)) {
+	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: pam_unix\(sshd:auth\): authentication failure; logname=\S* uid=\S* euid=\S* tty=\S* ruser=\S* rhost=(\S+)\s+(user=(\S+))?/)) {
 		my $ip = $3;
 		my $acc = $5;
 		$ip =~ s/^::ffff://;
 		if (checkip(\$ip)) {return ("Failed SSH login from","$ip|$acc","sshd")} else {return}
 	}
-	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd\[\d+\]: Failed none for (\S*) from (\S+) port \S+/)) {
+	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: Failed none for (.*)$sshdclient/)) {
         my $ip = $4;
 		my $acc = $3;
 		$ip =~ s/^::ffff://;
 		if (checkip(\$ip)) {return ("Failed SSH login from","$ip|$acc","sshd")} else {return}
 	}
-	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd\[\d+\]: Failed password for (invalid user |illegal user )?(\S*) from (\S+)( port \S+ \S+\s*)?/)) {
+	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: Failed password for (invalid user |illegal user )?(.*)$sshdclient/)) {
         my $ip = $5;
 		my $acc = $4;
 		$ip =~ s/^::ffff://;
 		if (checkip(\$ip)) {return ("Failed SSH login from","$ip|$acc","sshd")} else {return}
 	}
-	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd\[\d+\]: Failed keyboard-interactive(\/pam)? for (invalid user )?(\S*) from (\S+) port \S+/)) {
+	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: Failed keyboard-interactive(\/pam)? for (invalid user )?(.*)$sshdclient/)) {
         my $ip = $6;
-		my $acc = $4;
+		my $acc = $5;
 		$ip =~ s/^::ffff://;
 		if (checkip(\$ip)) {return ("Failed SSH login from","$ip|$acc","sshd")} else {return}
 	}
-	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd\[\d+\]: Invalid user (\S*) from (\S+)/)) {
+	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: Invalid user (.*)$sshdclient/)) {
         my $ip = $4;
 		my $acc = $3;
 		$ip =~ s/^::ffff://;
 		if (checkip(\$ip)) {return ("Failed SSH login from","$ip|$acc","sshd")} else {return}
 	}
-	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd\[\d+\]: User (\S*) from (\S+)\s* not allowed because not listed in AllowUsers/)) {
+	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: User (.*) from (\S+)\s* not allowed because not listed in AllowUsers\s*$/)) {
         my $ip = $4;
 		my $acc = $3;
 		$ip =~ s/^::ffff://;
 		if (checkip(\$ip)) {return ("Failed SSH login from","$ip|$acc","sshd")} else {return}
 	}
-	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd\[\d+\]: Did not receive identification string from (\S+)/)) {
+	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: Did not receive identification string from (\S+)/)) {
         my $ip = $3;
 		my $acc = "";
 		$ip =~ s/^::ffff://;
 		if (checkip(\$ip)) {return ("Failed SSH login from","$ip|$acc","sshd")} else {return}
 	}
-	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd\[\d+\]: refused connect from (\S+)/)) {
+	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: refused connect from (\S+)/)) {
         my $ip = $3;
 		my $acc = "";
 		$ip =~ s/^::ffff://;
 		if (checkip(\$ip)) {return ("Failed SSH login from","$ip|$acc","sshd")} else {return}
 	}
-	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd\[\d+\]: error: maximum authentication attempts exceeded for (\S*) from (\S+)/)) {
+	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: error: maximum authentication attempts exceeded for (.*)$sshdclient/)) {
         my $ip = $4;
 		my $acc = "";
 		$ip =~ s/^::ffff://;
@@ -161,7 +166,7 @@ sub processline {
 	}
 
 #Debian/Ubuntu
-	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd\[\d+\]: Illegal user (\S*) from (\S+)/)) {
+	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: Illegal user (.*)$sshdclient/)) {
         my $ip = $4;
 		my $acc = $3;
 		$ip =~ s/^::ffff://;
@@ -169,7 +174,7 @@ sub processline {
 	}
 
 #Gentoo
-	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd\[\d+\]: error: PAM: Authentication failure for (\S*) from (\S+)/)) {
+	if (($config{LF_SSHD}) and (($lgfile eq "/var/log/messages") or ($lgfile eq "/var/log/secure") or ($globlogs{SSHD_LOG}{$lgfile})) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: error: PAM: Authentication failure for (.*)$sshdclient/)) {
         my $ip = $4;
 		my $acc = $3;
 		$ip =~ s/^::ffff://;
@@ -204,29 +209,45 @@ sub processline {
 		if (checkip(\$ip)) {return ("Failed IMAP login from","$ip|$acc","imapd")} else {return}
 	}
 
+#dovecot v2.4
+	if (($config{LF_POP3D}) and ($globlogs{POP3D_LOG}{$lgfile}) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) \S+ dovecot(\[\d+\])?: pop3-login: Login aborted: .*?\(auth failed, \d+ attempts( in \d+ secs)?\)( \(\w+\))?: (user=(<.*>)?, )?(method=\S+, )?rip=(\S+), lip=/)) {
+        my $ip = $8;
+		my $acc = $6;
+		$ip =~ s/^::ffff://;
+		$acc =~ s/^<|>$//g;
+		if (checkip(\$ip)) {return ("Failed POP3 login from","$ip|$acc","pop3d")} else {return}
+	}
+	if (($config{LF_IMAPD}) and ($globlogs{IMAPD_LOG}{$lgfile}) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) \S+ dovecot(\[\d+\])?: imap-login: Login aborted: .*?\(auth failed, \d+ attempts( in \d+ secs)?\)( \(\w+\))?: (user=(<.*>)?, )?(method=\S+, )?rip=(\S+), lip=/)) {
+        my $ip = $8;
+		my $acc = $6;
+		$ip =~ s/^::ffff://;
+		$acc =~ s/^<|>$//g;
+		if (checkip(\$ip)) {return ("Failed IMAP login from","$ip|$acc","imapd")} else {return}
+	}
+
 #dovecot
-	if (($config{LF_POP3D}) and ($globlogs{POP3D_LOG}{$lgfile}) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) \S+ dovecot(\[\d+\])?: pop3-login: (Disconnected: )?(Aborted login( by logging out)?|Connection closed|Disconnected|Disconnected: Inactivity)(:\s*\S+\sfailed: Connection reset by peer)?(\s*\(auth failed, \d+ attempts( in \d+ secs)?\))?: (user=(<\S*>)?, )?(method=\S+, )?rip=(\S+), lip=/)) {
+	if (($config{LF_POP3D}) and ($globlogs{POP3D_LOG}{$lgfile}) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) \S+ dovecot(\[\d+\])?: pop3-login: (Disconnected: )?(Aborted login( by logging out)?|Connection closed|Disconnected|Disconnected: Inactivity)(:\s*\S+\sfailed: Connection reset by peer)?(\s*\(auth failed, \d+ attempts( in \d+ secs)?\))?: (user=(<.*>)?, )?(method=\S+, )?rip=(\S+), lip=/)) {
         my $ip = $12;
 		my $acc = $10;
 		$ip =~ s/^::ffff://;
 		$acc =~ s/^<|>$//g;
 		if (checkip(\$ip)) {return ("Failed POP3 login from","$ip|$acc","pop3d")} else {return}
 	}
-		if (($config{LF_IMAPD}) and ($globlogs{IMAPD_LOG}{$lgfile}) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) \S+ dovecot(\[\d+\])?: imap-login: (Disconnected: )?(Aborted login( by logging out)?|Connection closed|Disconnected|Disconnected: Inactivity)(:\s*\S+\sfailed: Connection reset by peer)?(\s*\(auth failed, \d+ attempts( in \d+ secs)?\))?: (user=(<\S*>)?, )?(method=\S+, )?rip=(\S+), lip=/)) {
+		if (($config{LF_IMAPD}) and ($globlogs{IMAPD_LOG}{$lgfile}) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) \S+ dovecot(\[\d+\])?: imap-login: (Disconnected: )?(Aborted login( by logging out)?|Connection closed|Disconnected|Disconnected: Inactivity)(:\s*\S+\sfailed: Connection reset by peer)?(\s*\(auth failed, \d+ attempts( in \d+ secs)?\))?: (user=(<.*>)?, )?(method=\S+, )?rip=(\S+), lip=/)) {
         my $ip = $12;
 		my $acc = $10;
 		$ip =~ s/^::ffff://;
 		$acc =~ s/^<|>$//g;
 		if (checkip(\$ip)) {return ("Failed IMAP login from","$ip|$acc","imapd")} else {return}
 	}
-	if (($config{LF_POP3D}) and ($globlogs{POP3D_LOG}{$lgfile}) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) pop3-login(\[\d+\])?: Info: (Aborted login( by logging out)?|Connection closed|Disconnected|Disconnected: Inactivity)(\s*\(auth failed, \d+ attempts( in \d+ secs)?\))?: (user=(<\S*>)?, )?(method=\S+, )?rip=(\S+), lip=/)) {
+	if (($config{LF_POP3D}) and ($globlogs{POP3D_LOG}{$lgfile}) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) pop3-login(\[\d+\])?: Info: (Aborted login( by logging out)?|Connection closed|Disconnected|Disconnected: Inactivity)(\s*\(auth failed, \d+ attempts( in \d+ secs)?\))?: (user=(<.*>)?, )?(method=\S+, )?rip=(\S+), lip=/)) {
         my $ip = $10;
 		my $acc = $8;
 		$ip =~ s/^::ffff://;
 		$acc =~ s/^<|>$//g;
 		if (checkip(\$ip)) {return ("Failed POP3 login from","$ip|$acc","pop3d")} else {return}
 	}
-	if (($config{LF_IMAPD}) and ($globlogs{IMAPD_LOG}{$lgfile}) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) imap-login(\[\d+\])?: Info: (Aborted login( by logging out)?|Connection closed|Disconnected|Disconnected: Inactivity)(\s*\(auth failed, \d+ attempts( in \d+ secs)?\))?: (user=(<\S*>)?, )?(method=\S+, )?rip=(\S+), lip=/)) {
+	if (($config{LF_IMAPD}) and ($globlogs{IMAPD_LOG}{$lgfile}) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) imap-login(\[\d+\])?: Info: (Aborted login( by logging out)?|Connection closed|Disconnected|Disconnected: Inactivity)(\s*\(auth failed, \d+ attempts( in \d+ secs)?\))?: (user=(<.*>)?, )?(method=\S+, )?rip=(\S+), lip=/)) {
         my $ip = $10;
 		my $acc = $8;
 		$ip =~ s/^::ffff://;
@@ -554,14 +575,14 @@ sub processline {
 	}
 
 #InterWorx (dovecot, proftpd, qmail)
-	if (($config{LF_POP3D}) and ($globlogs{POP3D_LOG}{$lgfile}) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) pop3-login(\[\d+\])?: Info: (Aborted login|Disconnected|Disconnected: Inactivity)( \(auth failed, \d+ attempts( in \d+ secs)?\))?: (user=(<\S*>)?, )?(method=\S+, )?rip=(\S+), lip=/)) {
+	if (($config{LF_POP3D}) and ($globlogs{POP3D_LOG}{$lgfile}) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) pop3-login(\[\d+\])?: Info: (Aborted login|Disconnected|Disconnected: Inactivity)( \(auth failed, \d+ attempts( in \d+ secs)?\))?: (user=(<.*>)?, )?(method=\S+, )?rip=(\S+), lip=/)) {
         my $ip = $9;
 		my $acc = $7;
 		$ip =~ s/^::ffff://;
 		$acc =~ s/^<|>$//g;
 		if (checkip(\$ip)) {return ("Failed POP3 login from","$ip|$acc","pop3d")} else {return}
 	}
-	if (($config{LF_IMAPD}) and ($globlogs{IMAPD_LOG}{$lgfile}) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) imap-login(\[\d+\])?: Info: (Aborted login|Disconnected|Disconnected: Inactivity)( \(auth failed, \d+ attempts( in \d+ secs)?\))?: (user=(<\S*>)?, )?(method=\S+, )?rip=(\S+), lip=/)) {
+	if (($config{LF_IMAPD}) and ($globlogs{IMAPD_LOG}{$lgfile}) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) imap-login(\[\d+\])?: Info: (Aborted login|Disconnected|Disconnected: Inactivity)( \(auth failed, \d+ attempts( in \d+ secs)?\))?: (user=(<.*>)?, )?(method=\S+, )?rip=(\S+), lip=/)) {
         my $ip = $9;
 		my $acc = $7;
 		$ip =~ s/^::ffff://;
@@ -667,7 +688,7 @@ sub processloginline {
 sub processsshline {
 	my $line = shift;
 
-	if (($config{LF_SSH_EMAIL_ALERT}) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd\[\d+\]: Accepted (\S+) for (\S+) from (\S+) port \S+/)) {
+	if (($config{LF_SSH_EMAIL_ALERT}) and ($line =~ /^(\S+|\S+\s+\d+\s+\S+) (\S+ )?sshd(?:-session|-auth)?\[\d+\]: Accepted (\S+) for (\S+) from (\S+) port \S+/)) {
         my $ip = $5;
 		my $acc = $4;
 		my $how = $3;

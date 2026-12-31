@@ -29,7 +29,8 @@ use POSIX qw(:sys_wait_h sysconf strftime setsid);
 use Socket;
 use ConfigServer::Config;
 use ConfigServer::Slurp qw(slurp);
-use ConfigServer::CheckIP qw(checkip cccheckip);
+use ConfigServer::CheckIP qw(checkip cccheckip validport validowner validrule);
+use ConfigServer::CmdLine qw(splitcmd);
 use ConfigServer::URLGet;
 use ConfigServer::GetIPs qw(getips);
 use ConfigServer::Service;
@@ -59,6 +60,11 @@ our ($abuseip, $accept, $apache401timeout, $apache403timeout,
 
 our ($LISTLOCK, $IPTABLESLOCK, $PIDFILE);
 
+# checkip() option for addresses that the server admin entered, i.e. on the
+# command line or in /etc/csf/, where a /0 mask is allowed. Do not use it for
+# downloaded data, log lines or csf.ignore, where it would ignore everyone
+our $LOCALIP = {allow_zero_mask => 1};
+
 our (%accounttracking, %adb, %adf, %ads, %apache401, %apache403, %apache404,
      %blockedips, %blocklists, %cfblocks, %config, %cpanelalert,
 	 %cpanelalertusers, %cpconfig, %cxsports, %db, %dirwatchfile, %forks,
@@ -81,6 +87,7 @@ if (-e "/etc/csf/csf.disable") {
 
 if (-e "/etc/csf/csf.error") {
 	print "\nError: You have an unresolved error when starting csf. You need to restart csf successfully before starting lfd (see /etc/csf/csf.error)\n";
+	print join("\n",slurp("/etc/csf/csf.error"))."\n";
 	exit 1;
 }
 
@@ -201,7 +208,8 @@ $0 = "lfd - starting";
 $SIG{INT} = \&cleanup;
 $SIG{TERM} = \&cleanup;
 $SIG{HUP} = \&cleanup;
-$SIG{__DIE__} = sub {&cleanup(@_);};
+# $^S is true inside an eval, where the code that called it handles the error
+$SIG{__DIE__} = sub {return if $^S; &cleanup(@_);};
 $SIG{CHLD} = 'IGNORE';
 $SIG{PIPE} = 'IGNORE';
 
@@ -347,7 +355,6 @@ if ($cxsreputation and -e "/etc/cxs/cxs.blocklists") {
 		$line =~ s/$cleanreg//g;
 		if ($line =~ /^(\s|\#|$)/) {next}
 		my ($name,$interval,$max,$url) = split(/\|/,$line);
-		$url =~ s/download\.configserver\.com/$config{DOWNLOADSERVER}/g;
 		if ($all and $name ne "CXS_ALL") {next}
 		if ($name =~ /^\w+$/) {
 			$name = substr(uc $name, 0, 25);
@@ -1175,7 +1182,7 @@ while (1)  {
 	}
 
 	if (-e "/etc/csf/csf.error") {
-		&cleanup(__LINE__,"*Error* You have an unresolved error when starting csf. You need to restart csf successfully before restarting lfd (see /etc/csf/csf.error). *lfd stopped*");
+		&cleanup(__LINE__,"*Error* You have an unresolved error when starting csf. You need to restart csf successfully before restarting lfd (see /etc/csf/csf.error). *lfd stopped* [".join(" ",slurp("/etc/csf/csf.error"))."]");
 	}
 	my $perms = sprintf "%04o", (stat("/etc/csf"))[2] & oct("07777");
 	if ($perms != "0600") {
@@ -4017,7 +4024,8 @@ sub processtracking {
 				my ($sip,$sport) = split(/:/,$rec[1]);
 				$sport = hex($sport);
 
-				if ($dip == 0 or $sip == 0) {next}
+				# These are hexadecimal, so do not compare them as numbers
+				if ($dip =~ /\A0+\z/ or $sip =~ /\A0+\z/) {next}
 
 				$dip = &hex2ip($dip);
 				if ($dip =~ /^0:0:0:0:0:ffff:(.*)$/) {
@@ -4177,7 +4185,7 @@ sub processtracking {
 				my $uptime = int($upsecs - $jiffsecs);
 
 				if ($config{PT_SSHDHUNG}) {
-					if ($cmdline =~ /^sshd:\s+unknown\s+\[net|priv\]\s*$/) {
+					if ($cmdline =~ /^sshd(?:-session)?:\s+unknown\s+\[(?:net|priv)\]\s*$/) {
 						if ($uptime > 60) {
 							kill (9, $pid);
 							logfile("*PT_SSHDHUNG* process pid:[$pid] cmd:[$cmdline] Uptime:[$uptime], killed");
@@ -5817,7 +5825,7 @@ sub countrycode {
 					if ($line eq "") {next}
 					if ($line =~ /^\s*\#|Include/) {next}
 					my ($ip,undef) = split (/\s/,$line,2);
-					my $status = checkip(\$ip);
+					my $status = checkip(\$ip,$LOCALIP);
 					if ($status == 4) {print $SMTPAUTH "$ip\n"}
 					elsif ($status == 6) {print $SMTPAUTH "\"$ip\"\n"}
 				}
@@ -6894,6 +6902,10 @@ sub dyndns {
 			my $adport;
 			my ($fqdn,undef) = split(/\s/,$line,2);
 			if ($fqdn =~ /^(.*(s|d)=)(.*)$/) {$adport = $1; $fqdn = $3}
+			if ($adport and !validrule($adport)) {
+				&badrule($line,"DynDNS entry");
+				next;
+			}
 			my @results = getips($fqdn);
 			if (@results) {
 				foreach my $ip (@results) {
@@ -7022,6 +7034,10 @@ sub globaldyndns {
 			my $adport;
 			my ($fqdn,undef) = split(/\s/,$line,2);
 			if ($fqdn =~ /(.*:(s|d)=)(.*)$/) {$adport = $1; $fqdn = $3}
+			if ($adport and !validrule($adport)) {
+				&badrule($line,"Global DynDNS entry");
+				next;
+			}
 			my @results = getips($fqdn);
 			if (@results) {
 				foreach my $ip (@results) {
@@ -8015,17 +8031,21 @@ sub linefilter {
 		}
 		for (my $x = $from;$x < 3;$x++) {
 			if (($ll[$x] =~ /d=(.*)/)) {
-				$dport = "--dport $1";
+				my $port = $1;
+				unless (validport($port)) {return &badrule($line,"port")}
+				$dport = "--dport $port";
 				$dport =~ s/_/:/g;
-				if ($protocol eq "-p icmp") {$dport = "--icmp-type $1"}
+				if ($protocol eq "-p icmp") {$dport = "--icmp-type $port"}
 				if ($dport =~ /,/) {$dport = "-m multiport ".$dport}
 				$from = $x + 1;
 				last;
 			}
 			elsif (($ll[$x] =~ /s=(.*)/)) {
-				$sport = "--sport $1";
+				my $port = $1;
+				unless (validport($port)) {return &badrule($line,"port")}
+				$sport = "--sport $port";
 				$sport =~ s/_/:/g;
-				if ($protocol eq "-p icmp") {$sport = "--icmp-type $1"}
+				if ($protocol eq "-p icmp") {$sport = "--icmp-type $port"}
 				if ($sport =~ /,/) {$sport = "-m multiport ".$sport}
 				$from = $x + 1;
 				last;
@@ -8037,7 +8057,7 @@ sub linefilter {
 				my $status = checkip(\$ip);
 				if ($status) {
 					$iptype = $status;
-					$dip = "-d $1";
+					$dip = "-d $ip";
 				}
 				last;
 			}
@@ -8046,18 +8066,22 @@ sub linefilter {
 				my $status = checkip(\$ip);
 				if ($status) {
 					$iptype = $status;
-					$sip = "-s $1";
+					$sip = "-s $ip";
 				}
 				last;
 			}
 		}
 		for (my $x = $from;$x < 5;$x++) {
 			if (($ll[$x] =~ /u=(.*)/)) {
-				$uid = "--uid-owner $1";
+				my $owner = $1;
+				unless (validowner($owner)) {return &badrule($line,"owner")}
+				$uid = "--uid-owner $owner";
 				last;
 			}
 			elsif (($ll[$x] =~ /g=(.*)/)) {
-				$gid = "--gid-owner $1";
+				my $owner = $1;
+				unless (validowner($owner)) {return &badrule($line,"owner")}
+				$gid = "--gid-owner $owner";
 				last;
 			}
 		}
@@ -8106,11 +8130,23 @@ sub linefilter {
 }
 # end linefilter
 ###############################################################################
+# start badrule
+#
+# linefilter() skipped an advanced rule because of an invalid field
+sub badrule {
+	my $line = shift;
+	my $field = shift;
+	$line =~ s/[^\x20-\x7E]/?/g;
+	$line = substr($line,0,120);
+	logfile("Skipped advanced rule [$line]: invalid $field");
+	return;
+}
+# end badrule
+###############################################################################
 # start iptablescmd
 sub iptablescmd {
 	my $line = shift;
 	my $command = shift;
-	$command =~ s/;`|//g;
 	my $status = 0;
 	my $iptableslock = 0;
 	if ($command =~ /^($config{IPTABLES}|$config{IP6TABLES})/) {$iptableslock = 1}
@@ -8141,7 +8177,7 @@ sub iptablescmd {
 	}
 
 	if (-e "/etc/csf/csf.error") {
-		&cleanup(__LINE__,"*Error* csf reported an error (see /etc/csf/csf.error). *lfd stopped*");
+		&cleanup(__LINE__,"*Error* csf reported an error (see /etc/csf/csf.error). *lfd stopped* [".join(" ",slurp("/etc/csf/csf.error"))."]");
 		exit 1;
 	}
 
@@ -8154,6 +8190,7 @@ sub iptablescmd {
 			logfile("csf is currently restarting - command [$command] skipped on line $line");
 			unless ($masterpid == $$) {exit}
 		}
+		my @args = &iptablesargs($command);
 		if ($iptableslock) {&iptableslock("lock")}
 		my @output;
 		if ($iptableslock and $config{WAITLOCK}) {
@@ -8162,7 +8199,7 @@ sub iptablescmd {
 				local $SIG{'ALRM'} = sub {die "alarm\n"};
 				alarm($config{WAITLOCK_TIMEOUT});
 				my ($childin, $childout);
-				my $cmdpid = open3($childin, $childout, $childout, $command);
+				my $cmdpid = open3($childin, $childout, $childout, @args);
 				@output = <$childout>;
 				waitpid ($cmdpid, 0);
 				alarm(0);
@@ -8173,7 +8210,7 @@ sub iptablescmd {
 			}
 		} else {
 			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, $command);
+			my $cmdpid = open3($childin, $childout, $childout, @args);
 			@output = <$childout>;
 			waitpid ($cmdpid, 0);
 		}
@@ -8193,7 +8230,7 @@ sub iptablescmd {
 				if ($config{DEBUG} >= 1) {logfile("debug[$line]: Retry (".($cnt+1).") [$command] due to [$output[0]]")}
 				if ($iptableslock) {&iptableslock("lock")}
 				my ($childin, $childout);
-				my $cmdpid = open3($childin, $childout, $childout, $command);
+				my $cmdpid = open3($childin, $childout, $childout, @args);
 				my @output = <$childout>;
 				waitpid ($cmdpid, 0);
 				if ($iptableslock) {&iptableslock("unlock")}
@@ -8220,7 +8257,7 @@ sub syscommand {
 	my @output;
 
 	if (-e "/etc/csf/csf.error") {
-		&cleanup(__LINE__,"*Error* csf reported an error (see /etc/csf/csf.error). *lfd stopped*");
+		&cleanup(__LINE__,"*Error* csf reported an error (see /etc/csf/csf.error). *lfd stopped* [".join(" ",slurp("/etc/csf/csf.error"))."]");
 		exit 1;
 	}
 
@@ -8233,6 +8270,7 @@ sub syscommand {
 			logfile("csf is currently restarting - command [$cmdline] skipped on line $line");
 			unless ($masterpid == $$) {exit}
 		}
+		if (@cmd == 1) {@cmd = &iptablesargs($cmd[0])}
 		my ($childin, $childout);
 		my $cmdpid = open3($childin, $childout, $childout, @cmd);
 		@output = <$childout>;
@@ -8244,6 +8282,22 @@ sub syscommand {
 	return @output;
 }
 # end syscommand
+###############################################################################
+# start iptablesargs
+#
+# Return an iptables command as a list, which open3 runs without a shell. Any
+# other command, such as csfpre.sh, is returned as it is
+sub iptablesargs {
+	my $command = shift;
+	my ($binary,undef) = split(/\s/,$command,2);
+	if ($binary ne "" and ($binary eq $config{IPTABLES} or $binary eq $config{IP6TABLES})) {
+		my @args = splitcmd($command);
+		if (@args) {return @args}
+		&cleanup(__LINE__,"*Error* Unmatched quote in iptables command [$command]");
+	}
+	return $command;
+}
+# end iptablesargs
 ###############################################################################
 # start iptableslock
 sub iptableslock {
@@ -8326,7 +8380,7 @@ sub ipblock {
 	if ($logs) {$report[6] = "$logs"} else {$report[6] = " "}
 	if ($active) {$report[7] = "$active"}
 
-	my $ipv = checkip(\$ip);
+	my $ipv = checkip(\$ip,$LOCALIP);
 	unless ($ipv) {return 1}
 	my (undef,$iscidr) = split(/\//,$ip);
 	if ($iscidr and !$cluster and ($active ne "CT_SUBNET_LIMIT")) {
@@ -8589,7 +8643,7 @@ sub ipblock {
 				if ($config{DROP_IP_LOGGING}) {$dropin = "LOGDROPIN"}
 				if ($config{DROP_OUT_LOGGING}) {$dropout = "LOGDROPOUT"}
 				if ($timeout < 2) {$timeout = 3600}
-				my $iptype = checkip(\$ip);
+				my $iptype = checkip(\$ip,$LOCALIP);
 
 				if ($inout =~ /in/) {
 					if ($port) {
@@ -8680,7 +8734,7 @@ sub ipunblock {
 						$logmess = "(too many temporary bans in list)";
 					}
 					my ($time,$ip,$port,$inout,$timeout,$message) = split(/\|/,$line);
-					my $iptype = checkip(\$ip);
+					my $iptype = checkip(\$ip,$LOCALIP);
 					if ((((time - $time) >= $timeout) and $ip) or $unblock) {
 						my $dropin = $config{DROP};
 						my $dropout = $config{DROP_OUT};
@@ -8785,7 +8839,7 @@ sub ipunblock {
 				my @newdata;
 				foreach my $line (@data) {
 					my ($time,$ip,$port,$inout,$timeout,$message) = split(/\|/,$line);
-					my $iptype = checkip(\$ip);
+					my $iptype = checkip(\$ip,$LOCALIP);
 					if ((((time - $time) >= $timeout) and $ip)) {
 						if ($inout =~ /in/) {
 							if ($port) {
@@ -9161,15 +9215,21 @@ sub messengerrecaptcha {
 		$SIG{INT} = \&childcleanup;
 		$SIG{TERM} = \&childcleanup;
 		$SIG{HUP} = \&childcleanup;
-		$SIG{__DIE__} = sub {&childcleanup(@_);};
+		$SIG{__DIE__} = sub {return if $^S; &childcleanup(@_);};
 
 		if (-f "$homedir/unblock.txt") {
 			my @alert = slurp("/usr/local/csf/tpl/recaptcha.txt");
-			sysopen (my $UNBLOCK, "$homedir/unblock.txt", O_RDWR | O_CREAT);
+			# MESSENGER_USER controls this directory, so make sure that this is
+			# a plain file and not a link to a file that only root can change
+			sysopen (my $UNBLOCK, "$homedir/unblock.txt", O_RDWR | O_NOFOLLOW | O_NONBLOCK) or &childcleanup(__LINE__,"*Error* Cannot open $homedir/unblock.txt: $!");
+			my $links = (stat($UNBLOCK))[3];
+			unless (-f _ and $links == 1) {&childcleanup(__LINE__,"*Error* $homedir/unblock.txt is not a plain file")}
 			flock($UNBLOCK, LOCK_EX);
 			while (my $line = <$UNBLOCK>) {
 				chomp $line;
 				my ($unblockip,$host,$hostip) = split(/;/,$line);
+				$host =~ s/[^A-Za-z0-9\.:_\-]//g;
+				$hostip =~ s/[^A-Fa-f0-9\.:]//g;
 				if (checkip(\$unblockip)) {
 					&logfile("reCAPTCHA: Unblocking client [$unblockip] on domain [$host ($hostip)]");
 					&syscommand(__LINE__,"/usr/sbin/csf","-dr",$unblockip);
@@ -9262,7 +9322,7 @@ sub messenger {
 		$SIG{INT} = \&childcleanup;
 		$SIG{TERM} = \&childcleanup;
 		$SIG{HUP} = \&childcleanup;
-		$SIG{__DIE__} = sub {&childcleanup(@_);};
+		$SIG{__DIE__} = sub {return if $^S; &childcleanup(@_);};
 		$childproc = "Messenger ($type)";
 
 		my ($status,$reason) = $messenger1->start($port,$user,$type);
@@ -9335,7 +9395,7 @@ sub domessenger {
 	my $delete = shift;
 	my $ports = shift;
 	if ($ports eq "") {$ports = "$config{MESSENGER_HTTPS_IN},$config{MESSENGER_HTML_IN},$config{MESSENGER_TEXT_IN}"}
-	my $iptype = checkip(\$ip);
+	my $iptype = checkip(\$ip,$LOCALIP);
 
 	if ($config{CC_MESSENGER_ALLOW} or $config{CC_MESSENGER_DENY}) {
 		my ($cc,$asn) = iplookup($ip,1);
@@ -9438,7 +9498,7 @@ sub ui {
 		$SIG{INT} = \&childcleanup;
 		$SIG{TERM} = \&childcleanup;
 		$SIG{HUP} = \&childcleanup;
-		$SIG{__DIE__} = sub {&childcleanup(@_);};
+		$SIG{__DIE__} = sub {return if $^S; &childcleanup(@_);};
 		$childproc = "UI";
 
 		my @alert = slurp("/usr/local/csf/tpl/uialert.txt");
@@ -9953,7 +10013,9 @@ sub ui {
 								my $bootstrapjs = "<script src='$images/bootstrap/js/bootstrap.min.js'></script>";
 								my @header;
 								my @footer;
-								my $htmltag = "data-post='$FORM{action}'";
+								my $post = $FORM{action};
+								$post =~ s/\W//g;
+								my $htmltag = "data-post='$post'";
 								if (-e "/etc/csf/csf.header") {
 									open (my $HEADER, "<", "/etc/csf/csf.header");
 									flock ($HEADER, LOCK_SH);
@@ -10323,7 +10385,7 @@ sub lfdserver {
 		$SIG{INT} = \&childcleanup;
 		$SIG{TERM} = \&childcleanup;
 		$SIG{HUP} = \&childcleanup;
-		$SIG{__DIE__} = sub {&childcleanup(@_);};
+		$SIG{__DIE__} = sub {return if $^S; &childcleanup(@_);};
 
 		my $server = IO::Socket::INET->new(
 			LocalPort => $config{CLUSTER_PORT},
@@ -10365,7 +10427,7 @@ sub lfdserver {
 							my ($command,$ip,$perm,$ports,$inout,$timeout,$message) = split(/\s/,$decrypted,7);
 							if ($perm eq "") {$perm = 1}
 							if ($ports eq "*") {$ports = ""}
-							if (checkip(\$ip)) {$tip = iplookup($ip)}
+							if (checkip(\$ip,$LOCALIP)) {$tip = iplookup($ip)}
 							if ($message eq "") {$message = "Not provided - $tip"}
 
 							if ($command eq "D") {
@@ -10374,7 +10436,7 @@ sub lfdserver {
 							elsif ($command eq "TD") {
 								&ipblock($perm,"Cluster member $pip said, TEMPDENY $ip, Reason:[$message]",$ip,$ports,$inout,$timeout,1,"","LF_CLUSTER");
 							}
-							elsif ($command eq "A" and checkip(\$ip)) {
+							elsif ($command eq "A" and checkip(\$ip,$LOCALIP)) {
 								logfile("Cluster member $pip said, ALLOW $ip, [$message]");
 								&syscommand(__LINE__,"/usr/sbin/csf","-a",$ip,"Cluster member $pip said, ALLOW $ip, Reason:[$message]");
 							}
@@ -10382,12 +10444,12 @@ sub lfdserver {
 								logfile("Cluster member $pip said, TEMPALLOW $ip, Reason:[$message]");
 								&syscommand(__LINE__,"/usr/sbin/csf","-ta",$ip,$timeout,"-p",$ports,"-d",$inout,"Cluster member $pip said, TEMPALLOW $ip, Reason:[$message]");
 							}
-							elsif ($command eq "AR" and checkip(\$ip)) {
+							elsif ($command eq "AR" and checkip(\$ip,$LOCALIP)) {
 								logfile("Cluster member $pip said, REMOVE ALLOW $tip");
 								&syscommand(__LINE__,"/usr/sbin/csf","-ar",$ip);
 								&syscommand(__LINE__,"/usr/sbin/csf","-tr",$ip);
 							}
-							elsif ($command eq "R" and checkip(\$ip)) {
+							elsif ($command eq "R" and checkip(\$ip,$LOCALIP)) {
 								logfile("Cluster member $pip said, REMOVE DENY $tip");
 								&syscommand(__LINE__,"/usr/sbin/csf","-dr",$ip);
 								&syscommand(__LINE__,"/usr/sbin/csf","-tr",$ip);
@@ -11034,7 +11096,7 @@ sub allowip {
 		}
 		elsif ($ipd =~ /(\S+\/\d+)/) {
 			my $cidrhit = $1;
-			if (checkip(\$cidrhit)) {
+			if (checkip(\$cidrhit,$LOCALIP)) {
 				my $dcidr = Net::CIDR::Lite->new;
 				eval {local $SIG{__DIE__} = undef; $dcidr->add($cidrhit)};
 				if ($@) {logfile("Invalid CIDR in csf.allow: $cidrhit")}
@@ -11093,102 +11155,10 @@ sub faststart {
 	$faststart = 0;
 	my $verbose = 1;
 	if ($text =~ /^Blocklist \[CXS_/) {$verbose = 0}
-	if (@faststart4) {
-		if ($config{DEBUG} >= 1 and $verbose) {logfile("FASTSTART loading $text (IPv4)")};
-		my $status;
-		if ($config{VPS}) {$status = &fastvps(scalar @faststart4)}
-		if ($status) {
-			logfile($status);
-		} else {
-			&iptableslock("lock");
-			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, "$config{IPTABLES_RESTORE} $config{IPTABLESWAIT} -n");
-			print $childin "*filter\n".join("\n",@faststart4)."\nCOMMIT\n";
-			close $childin;
-			my @results = <$childout>;
-			waitpid ($cmdpid, 0);
-			chomp @results;
-			if ($results[0] =~ /# Warning: iptables-legacy tables present/) {shift @results}
-			if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
-				my $cmd;
-				if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart4[$1 - 1]}
-				logfile("*Error* FASTSTART: ($text IPv4) [$cmd] [$results[0]]");
-			}
-			&iptableslock("unlock",1);
-		}
-	}
-	if (@faststart4nat) {
-		if ($config{DEBUG} >= 1 and $verbose) {logfile("FASTSTART loading $text (IPv4 nat)")};
-		my $status;
-		if ($config{VPS}) {$status = &fastvps(scalar @faststart4nat)}
-		if ($status) {
-			logfile($status);
-		} else {
-			&iptableslock("lock");
-			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, "$config{IPTABLES_RESTORE} $config{IPTABLESWAIT} -n");
-			print $childin "*nat\n".join("\n",@faststart4nat)."\nCOMMIT\n";
-			close $childin;
-			my @results = <$childout>;
-			waitpid ($cmdpid, 0);
-			chomp @results;
-			if ($results[0] =~ /# Warning: iptables-legacy tables present/) {shift @results}
-			if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
-				my $cmd;
-				if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart4[$1 - 1]}
-				logfile("*Error* FASTSTART: ($text IPv4nat) [$cmd] [$results[0]]");
-			}
-			&iptableslock("unlock",1);
-		}
-	}
-	if (@faststart6) {
-		if ($config{DEBUG} >= 1 and $verbose) {logfile("FASTSTART loading $text (IPv6)")};
-		my $status;
-		if ($config{VPS}) {$status = &fastvps(scalar @faststart6)}
-		if ($status) {
-			logfile($status);
-		} else {
-			&iptableslock("lock");
-			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, "$config{IP6TABLES_RESTORE} $config{IPTABLESWAIT} -n");
-			print $childin "*filter\n".join("\n",@faststart6)."\nCOMMIT\n";
-			close $childin;
-			my @results = <$childout>;
-			waitpid ($cmdpid, 0);
-			chomp @results;
-			if ($results[0] =~ /# Warning: iptables-legacy tables present/) {shift @results}
-			if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
-				my $cmd;
-				if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart4[$1 - 1]}
-				logfile("*Error* FASTSTART: ($text IPv6) [$cmd] [$results[0]]");
-			}
-			&iptableslock("unlock",1);
-		}
-	}
-	if (@faststart6nat) {
-		if ($config{DEBUG} >= 1 and $verbose) {logfile("FASTSTART loading $text (IPv6 nat)")};
-		my $status;
-		if ($config{VPS}) {$status = &fastvps(scalar @faststart6nat)}
-		if ($status) {
-			logfile($status);
-		} else {
-			&iptableslock("lock");
-			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, "$config{IP6TABLES_RESTORE} $config{IPTABLESWAIT} -n");
-			print $childin "*nat\n".join("\n",@faststart6nat)."\nCOMMIT\n";
-			close $childin;
-			my @results = <$childout>;
-			waitpid ($cmdpid, 0);
-			chomp @results;
-			if ($results[0] =~ /# Warning: iptables-legacy tables present/) {shift @results}
-			if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
-				my $cmd;
-				if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart6[$1 - 1]}
-				logfile("*Error* FASTSTART: ($text IPv6nat) [$cmd] [$results[0]]");
-			}
-			&iptableslock("unlock",1);
-		}
-	}
+	if (@faststart4) {&restorerules($text,"IPv4","filter",$config{IPTABLES_RESTORE},$verbose,@faststart4)}
+	if (@faststart4nat) {&restorerules($text,"IPv4 nat","nat",$config{IPTABLES_RESTORE},$verbose,@faststart4nat)}
+	if (@faststart6) {&restorerules($text,"IPv6","filter",$config{IP6TABLES_RESTORE},$verbose,@faststart6)}
+	if (@faststart6nat) {&restorerules($text,"IPv6 nat","nat",$config{IP6TABLES_RESTORE},$verbose,@faststart6nat)}
 	if (@faststartipset) {
 		if ($config{DEBUG} >= 1 and $verbose) {logfile("FASTSTART loading $text (IPSET)")};
 		my ($childin, $childout);
@@ -11210,6 +11180,41 @@ sub faststart {
 	return;
 }
 # end faststart
+###############################################################################
+# start restorerules
+#
+# Load a list of rules with iptables-restore or ip6tables-restore
+sub restorerules {
+	my ($text,$type,$table,$binary,$verbose,@rules) = @_;
+
+	if ($config{DEBUG} >= 1 and $verbose) {logfile("FASTSTART loading $text ($type)")}
+	if ($config{VPS}) {
+		my $limit = &fastvps(scalar @rules);
+		if ($limit) {
+			logfile($limit);
+			return;
+		}
+	}
+	&iptableslock("lock");
+	my ($childin, $childout);
+	my $cmdpid = open3($childin, $childout, $childout, splitcmd("$binary $config{IPTABLESWAIT} -n"));
+	print $childin "*$table\n".join("\n",@rules)."\nCOMMIT\n";
+	close $childin;
+	my @results = <$childout>;
+	# With SIGCHLD ignored there is no exit status (-1)
+	my $status = (waitpid ($cmdpid, 0) > 0) ? $? : 0;
+	chomp @results;
+	if ($results[0] =~ /# Warning: iptables-legacy tables present/) {shift @results}
+	if ($status or grep {$_ =~ /^(iptables|ip6tables|xtables|Bad|Another|line \d+: \w+ failed)/} @results) {
+		my $cmd;
+		# The first line is the name of the table
+		if (join("\n",@results) =~ /\bline:? (\d+)/ and $1 > 1) {$cmd = $rules[$1 - 2]}
+		logfile("*Error* FASTSTART: ($text $type) [$cmd] [".join(" ",grep {$_ ne ""} @results[0..2])."]");
+	}
+	&iptableslock("unlock",1);
+	return;
+}
+# end restorerules
 ###############################################################################
 # start fastvps
 sub fastvps {

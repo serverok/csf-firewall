@@ -219,7 +219,7 @@ Report differences between Configuration Profiles or Configuration Backups, only
 .TP
 .B
 --mregen
-MESSENGERV2 /etc/apache2/conf.d/csf_messenger.conf regeneration. This will also gracefully restart httpd
+Regenerate the web server configuration of MESSENGERV2 or MESSENGERV3, whichever is enabled. This will also restart the web server
 .TP
 .B
 --cloudflare [\fIcommand\fP]

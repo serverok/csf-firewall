@@ -76,6 +76,9 @@ exe:/usr/sbin/nscd
 exe:/usr/sbin/ntpd
 exe:/usr/sbin/proftpd
 exe:/usr/sbin/sshd
+exe:/usr/libexec/openssh/sshd-session
+exe:/usr/lib/openssh/sshd-session
+exe:/usr/lib/ssh/sshd-session
 exe:/usr/sbin/apache2
 exe:/usr/sbin/mysqld
 exe:/lib/systemd/systemd-timesyncd

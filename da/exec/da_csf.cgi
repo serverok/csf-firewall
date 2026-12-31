@@ -107,7 +107,9 @@ my $bootstrapjs = "<script src='$images/bootstrap/js/bootstrap.min.js'></script>
 my @header;
 my @footer;
 my $bodytag;
-my $htmltag = " data-post='$FORM{action}' ";
+my $post = $FORM{action};
+$post =~ s/\W//g;
+my $htmltag = " data-post='$post' ";
 if (-e "/etc/csf/csf.header") {
 	open (my $HEADER, "<", "/etc/csf/csf.header");
 	flock ($HEADER, LOCK_SH);

@@ -10,6 +10,27 @@ Installation is quite straightforward:
     cd csf-firewall-main
     sh install.sh
 
+## Updating
+
+    csf -c     show if there is a new version
+    csf -u     install it if there is one
+    csf -uf    install the latest version again
+
+With AUTO_UPDATES enabled in /etc/csf/csf.conf, this is done once a day. Your
+settings are kept. The files come from the servers in /etc/csf/downloadservers,
+which is this repository by default.
+
+Version 15.00 and older cannot update themselves, because their download server
+no longer exists. Install the new version once with the commands above, also over
+an existing installation. It keeps your settings, and later updates work.
+
+### Publishing a new version
+
+1. Set the new version in version.txt and describe it in changelog.txt
+2. Commit, and create the tag v[version] for that commit, e.g. v15.01
+3. Push the tag first and then the branch main: servers look at version.txt in
+   main, and download the files of the tag
+
 Next, test whether you have the required iptables modules:
 
     perl /usr/local/csf/bin/csftest.pl

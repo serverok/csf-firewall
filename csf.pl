@@ -29,7 +29,8 @@ use Net::CIDR::Lite;
 use Socket;
 use ConfigServer::Config;
 use ConfigServer::Slurp qw(slurp);
-use ConfigServer::CheckIP qw(checkip cccheckip);
+use ConfigServer::CheckIP qw(checkip cccheckip validport validowner validrule);
+use ConfigServer::CmdLine qw(splitcmd);
 use ConfigServer::Ports;
 use ConfigServer::URLGet;
 use ConfigServer::Sanity qw(sanity);
@@ -41,6 +42,8 @@ use ConfigServer::RBLCheck;
 use ConfigServer::GetEthDev;
 use ConfigServer::Sendmail;
 use ConfigServer::LookUpIP qw(iplookup);
+use ConfigServer::KernelHint qw(kernelhint);
+use ConfigServer::Update;
 
 umask(0177);
 
@@ -53,6 +56,11 @@ our ($IPTABLESLOCK, $CSFLOCKFILE);
 
 our (%input, %config, %ips, %ifaces, %messengerports,%sanitydefault,
      %blocklists, %cxsports);
+
+# checkip() option for addresses that the server admin entered, i.e. on the
+# command line or in /etc/csf/, where a /0 mask is allowed. Do not use it for
+# downloaded data
+our $LOCALIP = {allow_zero_mask => 1};
 
 our (@ipset, @faststart4, @faststart6, @faststart4nat, @faststartipset,
      @faststart6nat);
@@ -67,6 +75,9 @@ eval {local $SIG{__DIE__} = undef; $ipscidr->add("127.0.0.0/8")};
 $slurpreg = ConfigServer::Slurp->slurpreg;
 $cleanreg = ConfigServer::Slurp->cleanreg;
 $faststart = 0;
+
+# Exit status, set to 1 if a command could not do what was asked
+our $exitcode = 0;
 
 &process_input;
 &load_config;
@@ -186,7 +197,9 @@ if (($input{command} eq "--start") or ($input{command} eq "-s") or ($input{comma
 	unless ($config{RESTRICT_SYSLOG}) {print "\n*WARNING* RESTRICT_SYSLOG is disabled. See SECURITY WARNING in /etc/csf/csf.conf.\n"}
 }
 
-exit 0;
+if ($input{command} =~ /^(?:--start|-s|--startf|-sf|--restart|-r|--enable|-e)$/ and $warning =~ /^\*ERROR\*/m) {$exitcode = 1}
+
+exit $exitcode;
 
 # end main
 ###############################################################################
@@ -336,6 +349,14 @@ sub load_config {
 ###############################################################################
 # start process_input
 sub process_input {
+	# Lists such as csf.allow have one entry per line, so a line break in an
+	# argument could add another entry
+	foreach my $arg (@ARGV) {
+		if ($arg =~ /[\x00-\x08\x0A-\x1F\x7F]/) {
+			print "csf: failed: arguments must not contain line breaks or control characters\n";
+			exit 1;
+		}
+	}
 	$input{command} = lc $ARGV[0];
 	for (my $x = 1;$x < @ARGV ;$x++) {
 		$input{argument} .= $ARGV[$x] . " ";
@@ -344,6 +365,79 @@ sub process_input {
 	return;
 }
 # end process_input
+###############################################################################
+# start tempargs
+#
+# Read the arguments of the temporary allow and deny commands:
+#   ip [ttl] [-p ports] [-d direction] [comment]
+# Only a separate argument is an option. Text like "-p 22" within a comment is
+# not, as a comment can come from somewhere else, such as a cluster member.
+# Returns an empty list after it printed a message if an option is not valid
+sub tempargs {
+	my ($inout,@args) = @_;
+	if (@args == 1) {@args = split(/\s+/,$args[0])}
+
+	my $ip = shift @args;
+	my $timeout = 0;
+	my $port = "";
+	my @comment;
+
+	if ($args[0] =~ /^(\d+)(?:([mhd])[a-z]*)?$/i) {
+		$timeout = $1;
+		my $dur = lc $2;
+		if ($dur eq "m") {$timeout = $timeout * 60}
+		elsif ($dur eq "h") {$timeout = $timeout * 60 * 60}
+		elsif ($dur eq "d") {$timeout = $timeout * 60 * 60 * 24}
+		shift @args;
+	}
+
+	while (@args) {
+		my $arg = shift @args;
+		if ($arg =~ /^-([pd])\s*(\S*)$/) {
+			my $option = $1;
+			my $value = $2;
+			if ($value eq "") {
+				unless (@args) {
+					print "csf: failed: option -$option needs a value\n";
+					$exitcode = 1;
+					return;
+				}
+				$value = shift @args;
+			}
+			if ($option eq "d") {
+				$inout = lc $value;
+				unless ($inout =~ /\A(?:in|out|inout)\z/) {
+					print "csf: failed: [$value] is not a valid direction, use in, out or inout\n";
+					$exitcode = 1;
+					return;
+				}
+			} else {
+				my @items = grep {$_ ne ""} split(/\,/,$value);
+				if ($value ne "" and !@items) {@items = ($value)}
+				$port = join(",",@items);
+				foreach my $item (@items) {
+					my ($number,$proto) = split(/\;/,$item,2);
+					if ($item eq "*") {next}
+					unless (defined $proto) {$proto = "tcp"}
+					my $valid = 0;
+					if ($number =~ /\A\d{1,5}\z/) {$valid = ($number <= 65535)}
+					elsif ($number =~ /\A\w+\z/) {$valid = defined getservbyname($number,lc $proto)}
+					unless ($valid and $proto =~ /\A(?:tcp|udp|udplite|sctp|dccp)\z/i) {
+						print "csf: failed: [$item] is not a valid port, use for example 22 or 53;udp\n";
+						$exitcode = 1;
+						return;
+					}
+				}
+			}
+		}
+		elsif ($arg ne "") {push @comment, $arg}
+	}
+	my $comment = join(" ",@comment);
+	$comment =~ s/^\s+|\s+$//g;
+
+	return ($ip,$timeout,$port,$inout,$comment);
+}
+# end tempargs
 ###############################################################################
 # start dostatus
 sub dostatus {
@@ -443,78 +537,11 @@ sub dorestartall {
 # start doinitup
 sub doinitup {
 	&csflock("lock");
-	if ($config{FASTSTART}) {
-		&modprobe;
-		if (-e "/var/lib/csf/csf.4.saved") {
-			if ($config{LF_IPSET}) {
-				if (-x $config{IPSET}) {
-					print "(restoring ipsets) ";
-
-					open (my $IN, "<", "/var/lib/csf/csf.4.ipsets");
-					flock ($IN, LOCK_SH);
-					my @data = <$IN>;
-					close ($IN);
-					chomp @data;
-					my ($childin, $childout);
-					my $cmdpid = open3($childin, $childout, $childout, $config{IPSET},"restore");
-					print $childin join("\n",@data)."\n";
-					close $childin;
-					my @results = <$childout>;
-					waitpid ($cmdpid, 0);
-					chomp @results;
-
-					unlink "/var/lib/csf/csf.4.ipsets";
-				}
-			}
-			print "(restoring iptables) ";
-
-			open (my $IN, "<", "/var/lib/csf/csf.4.saved");
-			flock ($IN, LOCK_SH);
-			my @data = <$IN>;
-			close ($IN);
-			chomp @data;
-			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, $config{IPTABLES_RESTORE});
-			print $childin join("\n",@data)."\n";
-			close $childin;
-			my @results = <$childout>;
-			waitpid ($cmdpid, 0);
-			chomp @results;
-
-			unlink "/var/lib/csf/csf.4.saved";
-		} else {
-			&dostop(1);
-			&dostart;
-			exit 0;
-		}
-		if ($config{IPV6}) {
-			if (-e "/var/lib/csf/csf.6.saved") {
-				print "(restoring ip6tables) ";
-
-				open (my $IN, "<", "/var/lib/csf/csf.6.saved");
-				flock ($IN, LOCK_SH);
-				my @data = <$IN>;
-				close ($IN);
-				chomp @data;
-				my ($childin, $childout);
-				my $cmdpid = open3($childin, $childout, $childout, $config{IP6TABLES_RESTORE});
-				print $childin join("\n",@data)."\n";
-				close $childin;
-				my @results = <$childout>;
-				waitpid ($cmdpid, 0);
-				chomp @results;
-
-				unlink "/var/lib/csf/csf.6.saved";
-			} else {
-				&dostop(1);
-				&dostart;
-				exit 0;
-			}
-		}
-	} else {
+	unless ($config{FASTSTART} and &restoresaved) {
 		&dostop(1);
 		&dostart;
 	}
+	unlink "/var/lib/csf/csf.4.saved", "/var/lib/csf/csf.4.ipsets", "/var/lib/csf/csf.6.saved";
 	&csflock("unlock");
 	return;
 }
@@ -523,62 +550,97 @@ sub doinitup {
 # start doinitdown
 sub doinitdown {
 	if ($config{FASTSTART}) {
-		if (-x $config{IPTABLES_SAVE}) {
-			print "(saving iptables) ";
-
-			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, $config{IPTABLES_SAVE});
-			close $childin;
-			my @results = <$childout>;
-			waitpid ($cmdpid, 0);
-			chomp @results;
-			open (my $OUT, ">", "/var/lib/csf/csf.4.saved");
-			flock ($OUT, LOCK_EX);
-			print $OUT join("\n",@results)."\n";
-			close ($OUT);
-
-			if ($config{LF_IPSET}) {
-				if (-x $config{IPSET}) {
-					print "(saving ipsets) ";
-
-					my ($childin, $childout);
-					my $cmdpid = open3($childin, $childout, $childout, $config{IPSET}, "save");
-					close $childin;
-					my @results = <$childout>;
-					waitpid ($cmdpid, 0);
-					chomp @results;
-					open (my $OUT, ">", "/var/lib/csf/csf.4.ipsets");
-					flock ($OUT, LOCK_EX);
-					print $OUT join("\n",@results)."\n";
-					close ($OUT);
-				}
-			}
+		print "(saving iptables) ";
+		my $saved = &saverules("/var/lib/csf/csf.4.saved",$config{IPTABLES_SAVE});
+		if ($saved and $config{LF_IPSET}) {
+			print "(saving ipsets) ";
+			$saved = &saverules("/var/lib/csf/csf.4.ipsets",$config{IPSET},"save");
 		}
-		if ($config{IPV6} and -x $config{IP6TABLES_SAVE}) {
+		if ($saved and $config{IPV6}) {
 			print "(saving ip6tables) ";
-
-			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, $config{IP6TABLES_SAVE});
-			close $childin;
-			my @results = <$childout>;
-			waitpid ($cmdpid, 0);
-			chomp @results;
-			open (my $OUT, ">", "/var/lib/csf/csf.6.saved");
-			flock ($OUT, LOCK_EX);
-			print $OUT join("\n",@results)."\n";
-			close ($OUT);
+			$saved = &saverules("/var/lib/csf/csf.6.saved",$config{IP6TABLES_SAVE});
+		}
+		unless ($saved) {
+			print "(not saved, csf will do a full start) ";
+			unlink "/var/lib/csf/csf.4.saved", "/var/lib/csf/csf.4.ipsets", "/var/lib/csf/csf.6.saved";
 		}
 	}
 	return;
 }
 # end doinitdown
 ###############################################################################
+# start saverules
+#
+# Save the output of iptables-save or "ipset save", but only if it is complete
+sub saverules {
+	my ($file,@command) = @_;
+	unless (-x $command[0]) {return 0}
+
+	# Messages on stderr must not end up in the file
+	open (my $IN, "-|", @command) or return 0;
+	my @rules = <$IN>;
+	close ($IN) or return 0;
+
+	unless ($file =~ /ipsets$/) {
+		my $tables = grep {$_ =~ /^\*\w+/} @rules;
+		my $commits = grep {$_ =~ /^COMMIT$/} @rules;
+		unless ($tables and $tables == $commits) {return 0}
+	}
+
+	open (my $OUT, ">", $file) or return 0;
+	flock ($OUT, LOCK_EX);
+	print $OUT @rules;
+	close ($OUT) or return 0;
+	return 1;
+}
+# end saverules
+###############################################################################
+# start restoresaved
+#
+# Load the rules that doinitdown saved. Returns 0 if they are missing or could
+# not be loaded, so that csf has to do a full start
+sub restoresaved {
+	my @restore = (["iptables","/var/lib/csf/csf.4.saved",$config{IPTABLES_RESTORE}]);
+	if ($config{LF_IPSET}) {unshift @restore, ["ipsets","/var/lib/csf/csf.4.ipsets",$config{IPSET},"restore"]}
+	if ($config{IPV6}) {push @restore, ["ip6tables","/var/lib/csf/csf.6.saved",$config{IP6TABLES_RESTORE}]}
+	foreach my $item (@restore) {
+		unless (-s $item->[1]) {return 0}
+	}
+
+	&modprobe;
+	foreach my $item (@restore) {
+		my ($name,$file,@command) = @{$item};
+		print "(restoring $name) ";
+		open (my $IN, "<", $file) or return 0;
+		flock ($IN, LOCK_SH);
+		my @rules = <$IN>;
+		close ($IN);
+		my ($childin, $childout);
+		my $cmdpid = open3($childin, $childout, $childout, @command);
+		{
+			local $SIG{PIPE} = 'IGNORE';
+			print $childin @rules;
+			close $childin;
+		}
+		my @results = <$childout>;
+		waitpid ($cmdpid, 0);
+		if ($?) {
+			chomp @results;
+			print "(failed: $results[0]) ";
+			return 0;
+		}
+	}
+	return 1;
+}
+# end restoresaved
+###############################################################################
 # start doclusterdeny
 sub doclusterdeny {
 	my ($ip,$comment) = split (/\s/,$input{argument},2);
 
-	if (!checkip(\$ip)) {
+	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -589,49 +651,28 @@ sub doclusterdeny {
 ###############################################################################
 # start doclustertempdeny
 sub doclustertempdeny {
-	my ($ip,$timeout,$portdir) = split(/\s/,$input{argument},3);
-	my $inout = "in";
-	my $ports = "";
+	my ($ip,$timeout,$ports,$inout,$comment) = &tempargs("in",@ARGV[1..$#ARGV]);
+	unless (defined $ip) {return}
 	my $perm = 0;
-	if ($timeout =~ /^(\d*)(m|h|d)/i) {
-		my $secs = $1;
-		my $dur = $2;
-		if ($dur eq "m") {$timeout = $secs * 60}
-		elsif ($dur eq "h") {$timeout = $secs * 60 * 60}
-		elsif ($dur eq "d") {$timeout = $secs * 60 * 60 * 24}
-		else {$timeout = $secs}
-	}
-
-	my $iptype = checkip(\$ip);
+	my $iptype = checkip(\$ip,$LOCALIP);
 	if ($iptype == 6 and !$config{IPV6}) {
 		print "failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
+		$exitcode = 1;
 	}
 
 	unless ($iptype) {
 		print "csf: [$ip] is not a valid PUBLIC IP\n";
+		$exitcode = 1;
 		return;
 	}
 
-	if ($timeout =~ /\D/) {
-		$portdir = join(" ",$timeout,$portdir);
-		$timeout = 0;
-	}
-
-	if ($portdir =~ /\-d\s*out/i) {$inout = "out"}
-	if ($portdir =~ /\-d\s*inout/i) {$inout = "inout"}
-	if ($portdir =~ /\-p\s*([\w\,\*\;]+)/) {$ports = $1}
-	my $comment = $portdir;
-	$comment =~ s/\-d\s*out//ig;
-	$comment =~ s/\-d\s*inout//ig;
-	$comment =~ s/\-d\s*in//ig;
-	$comment =~ s/\-p\s*[\w\,\*\;]+//ig;
-	$comment =~ s/^\s*|\s*$//g;
 	if ($comment eq "") {$comment = "Manually added: ".iplookup($ip)}
 	if ($timeout < 2) {$timeout = 3600}
 	if ($ports eq "") {$ports = "*"}
 
-	if (!checkip(\$ip)) {
+	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -644,8 +685,9 @@ sub doclustertempdeny {
 sub doclusterrm {
 	my ($ip,$comment) = split (/\s/,$input{argument},2);
 
-	if (!checkip(\$ip)) {
+	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -658,8 +700,9 @@ sub doclusterrm {
 sub doclusterarm {
 	my ($ip,$comment) = split (/\s/,$input{argument},2);
 
-	if (!checkip(\$ip)) {
+	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -672,8 +715,9 @@ sub doclusterarm {
 sub doclusterallow {
 	my ($ip,$comment) = split (/\s/,$input{argument},2);
 
-	if (!checkip(\$ip)) {
+	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -684,49 +728,28 @@ sub doclusterallow {
 ###############################################################################
 # start doclustertempallow
 sub doclustertempallow {
-	my ($ip,$timeout,$portdir) = split(/\s/,$input{argument},3);
-	my $inout = "in";
-	my $ports = "";
+	my ($ip,$timeout,$ports,$inout,$comment) = &tempargs("in",@ARGV[1..$#ARGV]);
+	unless (defined $ip) {return}
 	my $perm = 0;
-	if ($timeout =~ /^(\d*)(m|h|d)/i) {
-		my $secs = $1;
-		my $dur = $2;
-		if ($dur eq "m") {$timeout = $secs * 60}
-		elsif ($dur eq "h") {$timeout = $secs * 60 * 60}
-		elsif ($dur eq "d") {$timeout = $secs * 60 * 60 * 24}
-		else {$timeout = $secs}
-	}
-
-	my $iptype = checkip(\$ip);
+	my $iptype = checkip(\$ip,$LOCALIP);
 	if ($iptype == 6 and !$config{IPV6}) {
 		print "failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
+		$exitcode = 1;
 	}
 
 	unless ($iptype) {
 		print "csf: [$ip] is not a valid PUBLIC IP\n";
+		$exitcode = 1;
 		return;
 	}
 
-	if ($timeout =~ /\D/) {
-		$portdir = join(" ",$timeout,$portdir);
-		$timeout = 0;
-	}
-
-	if ($portdir =~ /\-d\s*out/i) {$inout = "out"}
-	if ($portdir =~ /\-d\s*inout/i) {$inout = "inout"}
-	if ($portdir =~ /\-p\s*([\w\,\*\;]+)/) {$ports = $1}
-	my $comment = $portdir;
-	$comment =~ s/\-d\s*out//ig;
-	$comment =~ s/\-d\s*inout//ig;
-	$comment =~ s/\-d\s*in//ig;
-	$comment =~ s/\-p\s*[\w\,\*\;]+//ig;
-	$comment =~ s/^\s*|\s*$//g;
 	if ($comment eq "") {$comment = "Manually added: ".iplookup($ip)}
 	if ($timeout < 2) {$timeout = 3600}
 	if ($ports eq "") {$ports = "*"}
 
-	if (!checkip(\$ip)) {
+	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -739,8 +762,9 @@ sub doclustertempallow {
 sub doclusterignore {
 	my ($ip,$comment) = split (/\s/,$input{argument},2);
 
-	if (!checkip(\$ip)) {
+	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -753,8 +777,9 @@ sub doclusterignore {
 sub doclusterirm {
 	my ($ip,$comment) = split (/\s/,$input{argument},2);
 
-	if (!checkip(\$ip)) {
+	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -777,8 +802,9 @@ sub docconfig {
 # start doclustergrep
 sub doclustergrep {
 	my $ip = $input{argument};
-	if (!checkip(\$ip)) {
+	if (!checkip(\$ip,$LOCALIP)) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -832,6 +858,7 @@ sub clustersend {
 		eval {$sock = IO::Socket::INET->new(PeerAddr => $cip, PeerPort => $config{CLUSTER_PORT}, LocalAddr => $localaddr, Timeout => '10') or print "Cluster error connecting to $cip: $!\n";};
 		unless (defined $sock) {
 			print "Failed to connect to $cip\n";
+			$exitcode = 1;
 		} else {
 			my $status = send($sock,$encrypted,0);
 			unless ($status) {
@@ -1448,22 +1475,31 @@ sub dostart {
 # start doadd
 sub doadd {
 	my ($ip,$comment) = split (/\s/,$input{argument},2);
-	my $checkip = checkip(\$ip);
+	my $checkip = checkip(\$ip,$LOCALIP);
 
 	&getethdev;
 
 	if ($ips{$ip} or $ipscidr->find($ip) or $ipscidr6->find($ip)) {
 		print "add failed: $ip is one of this servers addresses!\n";
+		$exitcode = 1;
 		return;
 	}
 
 	if ($checkip == 6 and !$config{IPV6}) {
 		print "add failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
+		$exitcode = 1;
 		return;
 	}
 
 	if (!$checkip and !(($ip =~ /:|\|/) and ($ip =~ /=/))) {
 		print "add failed: [$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
+		return;
+	}
+
+	if (!$checkip and !validrule($ip)) {
+		print "add failed: this is not a valid advanced rule\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -1474,7 +1510,7 @@ sub doadd {
 		if ($line eq "") {next}
 		if ($line =~ /^\s*\#|Include/) {next}
 		my ($ipd,$commentd) = split (/\s/,$line,2);
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if ($ipd eq $ip) {
 			$hit = 1;
 			last;
@@ -1499,7 +1535,7 @@ sub doadd {
 		if ($line eq "") {next}
 		if ($line =~ /^\s*\#|Include/) {next}
 		my ($ipd,$commentd) = split (/\s/,$line,2);
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if ($ipd eq $ip) {
 			$allowmatches = 1;
 			last;
@@ -1532,22 +1568,31 @@ sub doadd {
 # start dodeny
 sub dodeny {
 	my ($ip,$comment) = split (/\s/,$input{argument},2);
-	my $checkip = checkip(\$ip);
+	my $checkip = checkip(\$ip,$LOCALIP);
 
 	&getethdev;
 
 	if ($ips{$ip} or $ipscidr->find($ip) or $ipscidr6->find($ip)) {
 		print "deny failed: [$ip] is one of this servers addresses!\n";
+		$exitcode = 1;
 		return;
 	}
 
 	if ($checkip == 6 and !$config{IPV6}) {
 		print "deny failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
+		$exitcode = 1;
 		return;
 	}
 
 	if (!$checkip and !(($ip =~ /:|\|/) and ($ip =~ /=/))) {
 		print "deny failed: [$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
+		return;
+	}
+
+	if (!$checkip and !validrule($ip)) {
+		print "deny failed: this is not a valid advanced rule\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -1563,18 +1608,20 @@ sub dodeny {
 		if ($line eq "") {next}
 		if ($line =~ /^\s*\#|Include/) {next}
 		my ($ipd,$commentd) = split (/\s/,$line,2);
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if ($ipd eq $ip) {
 			print "deny failed: $ip is in the allow file /etc/csf/csf.allow\n";
+			$exitcode = 1;
 			return;
 		}
 		elsif ($ipd =~ /(.*\/\d+)/) {
 			my $cidrhit = $1;
-			if (checkip(\$cidrhit)) {
+			if (checkip(\$cidrhit,$LOCALIP)) {
 				my $cidr = Net::CIDR::Lite->new;
 				eval {local $SIG{__DIE__} = undef; $cidr->add($cidrhit)};
 				if ($cidr->find($ip)) {
 					print "deny failed: $ip is in the allow file /etc/csf/csf.allow\n";
+					$exitcode = 1;
 					return;
 				}
 			}
@@ -1593,18 +1640,20 @@ sub dodeny {
 		if ($line eq "") {next}
 		if ($line =~ /^\s*\#|Include/) {next}
 		my ($ipd,$commentd) = split (/\s/,$line,2);
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if ($ipd eq $ip) {
 			print "deny failed: $ip is in the ignore file /etc/csf/csf.ignore\n";
+			$exitcode = 1;
 			return;
 		}
 		elsif ($ipd =~ /(.*\/\d+)/) {
 			my $cidrhit = $1;
-			if (checkip(\$cidrhit)) {
+			if (checkip(\$cidrhit,$LOCALIP)) {
 				my $cidr = Net::CIDR::Lite->new;
 				eval {local $SIG{__DIE__} = undef; $cidr->add($cidrhit)};
 				if ($cidr->find($ip)) {
 					print "deny failed: $ip is in the ignore file /etc/csf/csf.ignore\n";
+					$exitcode = 1;
 					return;
 				}
 			}
@@ -1624,7 +1673,7 @@ sub dodeny {
 		if ($line eq "") {next}
 		if ($line =~ /^\s*\#|Include/) {next}
 		my ($ipd,$commentd) = split (/\s/,$line,2);
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if ($ipd eq $ip) {
 			$denymatches = 1;
 			last;
@@ -1674,7 +1723,7 @@ sub dodeny {
 #				truncate ($TEMPIP, 0);
 #				foreach my $line (@data) {
 #					my ($oip,undef,undef,undef) = split(/\|/,$line,4);
-#					checkip(\$oip);
+#					checkip(\$oip,$LOCALIP);
 #					if ($oip eq $kip) {next}
 #					print $TEMPIP "$line\n";
 #				}
@@ -1704,10 +1753,11 @@ sub dodeny {
 sub dokill {
 	my $ip = $input{argument};
 	my $is_ip = 0;
-	if (checkip(\$ip)) {$is_ip = 1}
+	if (checkip(\$ip,$LOCALIP)) {$is_ip = 1}
 
 	if (!$is_ip and !(($ip =~ /:|\|/) and ($ip =~ /=/))) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -1729,7 +1779,7 @@ sub dokill {
 			$ipmatch = $1;
 			if ($ipd =~ /(\/\d+)$/) {$ipmatch .= $1}
 		}
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if (uc $ip eq uc $ipmatch) {
 			if ($commentd =~ /do not delete/i) {
 				print "csf: $ip set as \"do not delete\" - not removed\n";
@@ -1804,8 +1854,9 @@ sub dokillall {
 sub doakill {
 	my $ip = $input{argument};
 
-	if (!checkip(\$ip) and !(($ip =~ /:|\|/) and ($ip =~ /=/))) {
+	if (!checkip(\$ip,$LOCALIP) and !(($ip =~ /:|\|/) and ($ip =~ /=/))) {
 		print "[$ip] is not a valid PUBLIC IP/CIDR\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -1822,7 +1873,7 @@ sub doakill {
 	foreach my $line (@allow) {
         $line =~ s/$cleanreg//g;
 		my ($ipd,$commentd) = split (/\s/,$line,2);
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if (uc $ipd eq uc $ip) {
 			print "Removing rule...\n";
 			&linefilter($ipd, "allow", "", 1);
@@ -1941,7 +1992,7 @@ sub doportfilters {
 		if ($line eq "") {next}
 		if ($line =~ /^\s*\#|Include/) {next}
 		my ($ip,$comment) = split (/\s/,$line,2);
-		my $iptype = checkip(\$ip);
+		my $iptype = checkip(\$ip,$LOCALIP);
 		if ($iptype == 4) {
 			&syscommand(__LINE__,"$config{IPTABLES} $config{IPTABLESWAIT} $verbose -A LOCALINPUT $ethdevin -d $ip -j $dropin");
 			&syscommand(__LINE__,"$config{IPTABLES} $config{IPTABLESWAIT} $verbose -A LOCALOUTPUT $ethdevout -s $ip -j $dropout");
@@ -2030,7 +2081,7 @@ sub doportfilters {
 		my @newdata;
 		foreach my $line (@data) {
 			my ($time,$ip,$port,$inout,$timeout,$message) = split(/\|/,$line);
-			my $iptype = checkip(\$ip);
+			my $iptype = checkip(\$ip,$LOCALIP);
 			if ($iptype == 6 and !$config{IPV6}) {next}
 			if ((((time - $time) < $timeout) and $iptype) or ($message =~ /\(CF:([^\)]+)\)/)) {
 				if ($inout =~ /in/) {
@@ -2095,7 +2146,7 @@ sub doportfilters {
 		my @newdata;
 		foreach my $line (@data) {
 			my ($time,$ip,$port,$inout,$timeout,$message) = split(/\|/,$line);
-			my $iptype = checkip(\$ip);
+			my $iptype = checkip(\$ip,$LOCALIP);
 			if ($iptype == 6 and !$config{IPV6}) {next}
 			if ((((time - $time) < $timeout) and $iptype) or ($message =~ /\(CF:([^\)]+)\)/)) {
 				if ($inout =~ /in/) {
@@ -2426,7 +2477,7 @@ sub doportfilters {
 				if ($line eq "") {next}
 				if ($line =~ /^\s*\#|Include/) {next}
 				my ($ip,undef) = split (/\s/,$line,2);
-				my $status = checkip(\$ip);
+				my $status = checkip(\$ip,$LOCALIP);
 				if ($status == 4) {print $SMTPAUTH "$ip\n"}
 				elsif ($status == 6) {print $SMTPAUTH "\"$ip\"\n"}
 			}
@@ -3234,9 +3285,9 @@ sub doportfilters {
 			my ($redirect,$comment) = split (/\s/,$line,2);
 			my ($ipx,$porta,$ipy,$portb,$proto) = split (/\|/,$redirect);
 			unless ($proto eq "tcp" or $proto eq "udp") {&error(__LINE__,"csf: Incorrect csf.redirect  setting ([$proto]): [$line]")}
-			unless ($ipx eq "*" or checkip(\$ipx)) {&error(__LINE__,"csf: Incorrect csf.redirect  setting ([$ipx]): [$line]")}
+			unless ($ipx eq "*" or checkip(\$ipx,$LOCALIP)) {&error(__LINE__,"csf: Incorrect csf.redirect  setting ([$ipx]): [$line]")}
 			unless ($porta eq "*" or $porta > 0 or $porta < 65536) {&error(__LINE__,"csf: Incorrect csf.redirect  setting ([$porta]): [$line]")}
-			unless ($ipy eq "*" or checkip(\$ipy)) {&error(__LINE__,"csf: Incorrect csf.redirect  setting ([$ipy]): [$line]")}
+			unless ($ipy eq "*" or checkip(\$ipy,$LOCALIP)) {&error(__LINE__,"csf: Incorrect csf.redirect  setting ([$ipy]): [$line]")}
 			unless ($portb eq "*" or $portb > 0 or $portb < 65536) {&error(__LINE__,"csf: Incorrect csf.redirect  setting ([$portb]): [$line]")}
 			if ($ipy eq "*") {
 				if ($ipx eq "*") {&syscommand(__LINE__,"$config{IPTABLES} $config{IPTABLESWAIT} $verbose -t nat -A PREROUTING $ethdevin -p $proto --dport $porta -j REDIRECT --to-ports $portb")}
@@ -3444,6 +3495,10 @@ sub error {
 		system ("$config{IPSET} destroy");
 	}
 
+	if ($error =~ /^(?:iptables|ip6tables|FASTSTART)/) {
+		my $hint = kernelhint($config{MODPROBE});
+		if ($hint) {$error .= ". $hint"}
+	}
 	print "Error: $error, at line $line\n";
 	open (my $OUT,">", "/etc/csf/csf.error");
 	flock ($OUT, LOCK_EX);
@@ -3534,7 +3589,12 @@ sub linefilter {
 	if ($line =~ /^Include/) {return}
 	if ($line eq "") {return}
 
-	my $checkip = checkip(\$line);
+	# Rules for a named chain come from a downloaded list or a DNS lookup, only
+	# the others are from csf.allow, csf.deny or the command line
+	my $ipopts = $LOCALIP;
+	if ($chain) {$ipopts = undef}
+
+	my $checkip = checkip(\$line,$ipopts);
 	my $iptables = $config{IPTABLES};
 	my $ipv4 = 1;
 	my $ipv6 = 0;
@@ -3623,17 +3683,21 @@ sub linefilter {
 		}
 		for (my $x = $from;$x < 3;$x++) {
 			if (($ll[$x] =~ /d=(.*)/)) {
-				$dport = "--dport $1";
+				my $port = $1;
+				unless (validport($port)) {return &badrule($line,"port")}
+				$dport = "--dport $port";
 				$dport =~ s/_/:/g;
-				if ($protocol eq "-p icmp") {$dport = "--icmp-type $1"}
+				if ($protocol eq "-p icmp") {$dport = "--icmp-type $port"}
 				if ($dport =~ /,/) {$dport = "-m multiport ".$dport}
 				$from = $x + 1;
 				last;
 			}
 			elsif (($ll[$x] =~ /s=(.*)/)) {
-				$sport = "--sport $1";
+				my $port = $1;
+				unless (validport($port)) {return &badrule($line,"port")}
+				$sport = "--sport $port";
 				$sport =~ s/_/:/g;
-				if ($protocol eq "-p icmp") {$sport = "--icmp-type $1"}
+				if ($protocol eq "-p icmp") {$sport = "--icmp-type $port"}
 				if ($sport =~ /,/) {$sport = "-m multiport ".$sport}
 				$from = $x + 1;
 				last;
@@ -3642,30 +3706,34 @@ sub linefilter {
 		for (my $x = $from;$x < 4;$x++) {
 			if (($ll[$x] =~ /d=(.*)/)) {
 				my $ip = $1;
-				my $status = checkip(\$ip);
+				my $status = checkip(\$ip,$ipopts);
 				if ($status) {
 					$iptype = $status;
-					$dip = "-d $1";
+					$dip = "-d $ip";
 				}
 				last;
 			}
 			elsif (($ll[$x] =~ /s=(.*)/)) {
 				my $ip = $1;
-				my $status = checkip(\$ip);
+				my $status = checkip(\$ip,$ipopts);
 				if ($status) {
 					$iptype = $status;
-					$sip = "-s $1";
+					$sip = "-s $ip";
 				}
 				last;
 			}
 		}
 		for (my $x = $from;$x < 5;$x++) {
 			if (($ll[$x] =~ /u=(.*)/)) {
-				$uid = "--uid-owner $1";
+				my $owner = $1;
+				unless (validowner($owner)) {return &badrule($line,"owner")}
+				$uid = "--uid-owner $owner";
 				last;
 			}
 			elsif (($ll[$x] =~ /g=(.*)/)) {
-				$gid = "--gid-owner $1";
+				my $owner = $1;
+				unless (validowner($owner)) {return &badrule($line,"owner")}
+				$gid = "--gid-owner $owner";
 				last;
 			}
 		}
@@ -3739,6 +3807,19 @@ sub linefilter {
 }
 # end linefilter
 ###############################################################################
+# start badrule
+#
+# linefilter() skipped an advanced rule because of an invalid field
+sub badrule {
+	my $line = shift;
+	my $field = shift;
+	$line =~ s/[^\x20-\x7E]/?/g;
+	$line = substr($line,0,120);
+	print "Skipped advanced rule [$line]: invalid $field\n";
+	return;
+}
+# end badrule
+###############################################################################
 # start autoupdates
 sub autoupdates {
 	my $hour = int (rand(24));
@@ -3758,68 +3839,68 @@ END
 ###############################################################################
 # start doupdate
 sub doupdate {
-	my $force = 0;
-	my $actv = "";
-	if ($input{command} eq "-uf") {
-		$force = 1;
-	} else {
-		my $url = "https://$config{DOWNLOADSERVER}/csf/version.txt";
-		if ($config{URLGET} == 1) {$url = "http://$config{DOWNLOADSERVER}/csf/version.txt";}
-		my ($status, $text) = $urlget->urlget($url);
-		if ($status) {print "Oops: $text\n"; exit 1}
-		$actv = $text;
+	my $force = ($input{command} eq "-uf") ? 1 : 0;
+	local $| = 1;
+
+	my ($actv,$server) = ConfigServer::Update::latest($urlget);
+	unless (defined $actv) {
+		print "Unable to verify the latest version of csf at this time: $server\n";
+		$exitcode = 1;
+		return;
+	}
+	unless ($force or ConfigServer::Update::newer($actv,$version)) {
+		if (-t STDOUT) {print "csf is already at the latest version: v$version\n"} ##no critic
+		return;
 	}
 
-	if ((($actv ne "") and ($actv =~ /^[\d\.]*$/)) or $force) {
-		if (($actv > $version) or $force) {
-			local $| = 1;
-
-			unless ($force) {print "Upgrading csf from v$version to $actv...\n"}
-			if (-e "/usr/src/csf.tgz") {unlink ("/usr/src/csf.tgz") or die $!}
-			print "Retrieving new csf package...\n";
-
-			my $url = "https://$config{DOWNLOADSERVER}/csf.tgz";
-			if ($config{URLGET} == 1) {$url = "http://$config{DOWNLOADSERVER}/csf.tgz";}
-			my ($status, $text) = $urlget->urlget($url,"/usr/src/csf.tgz");
-
-			if (! -z "/usr/src/csf/csf.tgz") {
-				print "\nUnpacking new csf package...\n";
-				system ("cd /usr/src ; tar -xzf csf.tgz ; cd csf ; sh install.sh");
-				print "\nTidying up...\n";
-				system ("rm -Rfv /usr/src/csf*");
-				print "\nRestarting csf and lfd...\n";
-				system ("/usr/sbin/csf -r");
-				ConfigServer::Service::restartlfd();
-				print "\n...All done.\n\nChangelog: https://$config{DOWNLOADSERVER}/csf/changelog.txt\n";
-			}
-		} else {
-			if (-t STDOUT) {print "csf is already at the latest version: v$version\n"} ##no critic
-		}
-	} else {
-		print "Unable to verify the latest version of csf at this time\n";
+	sysopen (my $LOCK, "/var/lib/csf/lock/update.lock", O_RDWR | O_CREAT) or &error(__LINE__,"Unable to open /var/lib/csf/lock/update.lock: $!");
+	unless (flock ($LOCK, LOCK_EX | LOCK_NB)) {
+		print "csf: failed: another update is running\n";
+		$exitcode = 1;
+		return;
 	}
+
+	if ($force) {print "Installing csf v$actv...\n"} else {print "Upgrading csf from v$version to v$actv...\n"}
+	print "Retrieving new csf package...\n";
+	my ($update,$error) = ConfigServer::Update->fetch($urlget,$actv,$server);
+	if (defined $update) {
+		print "\nInstalling new csf package...\n";
+		$error = $update->install();
+	}
+	else {$error .= ". Nothing was changed"}
+	if ($error) {
+		print "\ncsf: failed: $error\n";
+		$exitcode = 1;
+		return;
+	}
+
+	if (-e "/etc/csf/csf.disable") {
+		print "\n...All done. csf and lfd are disabled, so they were not started\n";
+		return;
+	}
+	print "\nRestarting csf and lfd...\n";
+	if (system ("/usr/sbin/csf","-r") != 0) {
+		print "\ncsf: failed: csf v$actv was installed, but did not start without errors. See the messages above\n";
+		$exitcode = 1;
+	}
+	ConfigServer::Service::restartlfd();
+	print "\n...All done.\n\nChangelog: ".ConfigServer::Update::changelog()."\n";
 	return;
 }
 # end doupdate
 ###############################################################################
 # start docheck
 sub docheck {
-	my $url = "https://$config{DOWNLOADSERVER}/csf/version.txt";
-	if ($config{URLGET} == 1) {$url = "http://$config{DOWNLOADSERVER}/csf/version.txt";}
-	my ($status, $text) = $urlget->urlget($url);
-	if ($status) {print "Oops: $text\n"; exit 1}
-
-	my $actv = $text;
-	my $up = 0;
-
-	if (($actv ne "") and ($actv =~ /^[\d\.]*$/)) {
-		if ($actv > $version) {
-			print "A newer version of csf is available - Current:v$version New:v$actv\n";
-		} else {
-			print "csf is already at the latest version: v$version\n";
-		}
+	my ($actv,$server) = ConfigServer::Update::latest($urlget);
+	unless (defined $actv) {
+		print "Unable to verify the latest version of csf at this time: $server\n";
+		$exitcode = 1;
+		return;
+	}
+	if (ConfigServer::Update::newer($actv,$version)) {
+		print "A newer version of csf is available - Current:v$version New:v$actv\n";
 	} else {
-		print "Unable to verify the latest version of csf at this time\n";
+		print "csf is already at the latest version: v$version\n";
 	}
 	return;
 }
@@ -3831,6 +3912,7 @@ sub doiplookup {
 		print iplookup($input{argument})."\n";
 	} else {
 		print "lookup failed: [$input{argument}] is not a valid PUBLIC IP\n";
+		$exitcode = 1;
 	}
 	return;
 }
@@ -3839,7 +3921,7 @@ sub doiplookup {
 # start dogrep
 sub dogrep {
 	my $ipmatch = $input{argument};
-	checkip(\$ipmatch);
+	checkip(\$ipmatch,$LOCALIP);
 	my $ipstring = quotemeta($ipmatch);
 	my $mhit = 0;
 	my $head = 0;
@@ -3875,14 +3957,14 @@ $table, $chain, $rest
 			$hit = 1;
 		} else {
 			if (($source =~ /\//) and ($source ne "0.0.0.0/0")) {
-				if (checkip(\$source)) {
+				if (checkip(\$source,$LOCALIP)) {
 					my $cidr = Net::CIDR::Lite->new;
 					eval {local $SIG{__DIE__} = undef; $cidr->add($source)};
 					if ($cidr->find($ipmatch)) {$hit = 1}
 				}
 			}
 			if (!$hit and ($destination =~ /\//) and ($destination ne "0.0.0.0/0")) {
-				if (checkip(\$destination)) {
+				if (checkip(\$destination,$LOCALIP)) {
 					my $cidr = Net::CIDR::Lite->new;
 					eval {local $SIG{__DIE__} = undef; $cidr->add($destination)};
 					if ($cidr->find($ipmatch)) {$hit = 1}
@@ -3901,7 +3983,7 @@ $table, $chain, $rest
 		print "No matches found for $ipmatch in iptables\n";
 	}
 
-	if ($config{LF_IPSET} and checkip(\$ipmatch)) {
+	if ($config{LF_IPSET} and checkip(\$ipmatch,$LOCALIP)) {
 		print "\n";
 		my $mhit = 0;
 		my $head = 0;
@@ -4022,14 +4104,14 @@ $table, $chain, $rest
 				$hit = 1;
 			} else {
 				if (($source =~ /\//) and ($source ne "::/0")) {
-					if (checkip(\$source)) {
+					if (checkip(\$source,$LOCALIP)) {
 						my $cidr = Net::CIDR::Lite->new;
 						eval {local $SIG{__DIE__} = undef; $cidr->add($source)};
 						if ($cidr->find($ipmatch)) {$hit = 1}
 					}
 				}
 				if (!$hit and ($destination =~ /\//) and ($destination ne "::/0")) {
-					if (checkip(\$destination)) {
+					if (checkip(\$destination,$LOCALIP)) {
 						my $cidr = Net::CIDR::Lite->new;
 						eval {local $SIG{__DIE__} = undef; $cidr->add($destination)};
 						if ($cidr->find($ipmatch)) {$hit = 1}
@@ -4056,13 +4138,13 @@ $table, $chain, $rest
 	chomp @tempallow;
 	foreach my $line (@tempallow) {
 		my ($time,$ipd,$port,$inout,$timeout,$message) = split(/\|/,$line);
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if ($ipd eq $ipmatch) {
 			print "\nTemporary Allows: IP:$ipd Port:$port Dir:$inout TTL:$timeout ($message)\n";
 		}
 		elsif ($ipd =~ /(.*\/\d+)/) {
 			my $cidrhit = $1;
-			if (checkip(\$cidrhit)) {
+			if (checkip(\$cidrhit,$LOCALIP)) {
 				my $cidr = Net::CIDR::Lite->new;
 				eval {local $SIG{__DIE__} = undef; $cidr->add($cidrhit)};
 				if ($cidr->find($ipmatch)) {
@@ -4083,13 +4165,13 @@ $table, $chain, $rest
 		if ($line eq "") {next}
 		if ($line =~ /^\s*\#|Include/) {next}
 		my ($ipd,$commentd) = split (/\s/,$line,2);
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if ($ipd eq $ipmatch) {
 			print "\ncsf.allow: $line\n";
 		}
 		elsif ($ipd =~ /(.*\/\d+)/) {
 			my $cidrhit = $1;
-			if (checkip(\$cidrhit)) {
+			if (checkip(\$cidrhit,$LOCALIP)) {
 				my $cidr = Net::CIDR::Lite->new;
 				eval {local $SIG{__DIE__} = undef; $cidr->add($cidrhit)};
 				if ($cidr->find($ipmatch)) {
@@ -4105,13 +4187,13 @@ $table, $chain, $rest
 	chomp @tempdeny;
 	foreach my $line (@tempdeny) {
 		my ($time,$ipd,$port,$inout,$timeout,$message) = split(/\|/,$line);
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if ($ipd eq $ipmatch) {
 			print "\nTemporary Blocks: IP:$ipd Port:$port Dir:$inout TTL:$timeout ($message)\n";
 		}
 		elsif ($ipd =~ /(.*\/\d+)/) {
 			my $cidrhit = $1;
-			if (checkip(\$cidrhit)) {
+			if (checkip(\$cidrhit,$LOCALIP)) {
 				my $cidr = Net::CIDR::Lite->new;
 				eval {local $SIG{__DIE__} = undef; $cidr->add($cidrhit)};
 				if ($cidr->find($ipmatch)) {
@@ -4132,13 +4214,13 @@ $table, $chain, $rest
 		if ($line eq "") {next}
 		if ($line =~ /^\s*\#|Include/) {next}
 		my ($ipd,$commentd) = split (/\s/,$line,2);
-		checkip(\$ipd);
+		checkip(\$ipd,$LOCALIP);
 		if ($ipd eq $ipmatch) {
 			print "\ncsf.deny: $line\n";
 		}
 		elsif ($ipd =~ /(.*\/\d+)/) {
 			my $cidrhit = $1;
-			if (checkip(\$cidrhit)) {
+			if (checkip(\$cidrhit,$LOCALIP)) {
 				my $cidr = Net::CIDR::Lite->new;
 				eval {local $SIG{__DIE__} = undef; $cidr->add($cidrhit)};
 				if ($cidr->find($ipmatch)) {
@@ -4228,26 +4310,20 @@ $deny, $ip,                                   $ports,  $inout,$time,$message
 ###############################################################################
 # start dotempdeny
 sub dotempdeny {
-	my $cftemp = shift;
-	my ($ip,$timeout,$portdir) = split(/\s/,$input{argument},3);
-	my $inout = "in";
-	my $port = "";
-	if ($timeout =~ /^(\d*)(m|h|d)/i) {
-		my $secs = $1;
-		my $dur = $2;
-		if ($dur eq "m") {$timeout = $secs * 60}
-		elsif ($dur eq "h") {$timeout = $secs * 60 * 60}
-		elsif ($dur eq "d") {$timeout = $secs * 60 * 60 * 24}
-		else {$timeout = $secs}
-	}
-
-	my $iptype = checkip(\$ip);
+	my ($cftemp,@args) = @_;
+	unless (@args) {@args = @ARGV[1..$#ARGV]}
+	my ($ip,$timeout,$port,$inout,$comment) = &tempargs("in",@args);
+	unless (defined $ip) {return}
+	my $iptype = checkip(\$ip,$LOCALIP);
 	if ($iptype == 6 and !$config{IPV6}) {
 		print "failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
+		$exitcode = 1;
+		return;
 	}
 
 	unless ($iptype) {
 		print "csf: [$ip] is not a valid PUBLIC IP\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -4255,23 +4331,10 @@ sub dotempdeny {
 
 	if ($ips{$ip} or $ipscidr->find($ip) or $ipscidr6->find($ip)) {
 		print "deny failed: [$ip] is one of this servers addresses!\n";
+		$exitcode = 1;
 		return;
 	}
 
-	if ($timeout =~ /\D/) {
-		$portdir = join(" ",$timeout,$portdir);
-		$timeout = 0;
-	}
-
-	if ($portdir =~ /\-d\s*out/i) {$inout = "out"}
-	if ($portdir =~ /\-d\s*inout/i) {$inout = "inout"}
-	if ($portdir =~ /\-p\s*([\w\,\*\;]+)/) {$port = $1}
-	my $comment = $portdir;
-	$comment =~ s/\-d\s*out//ig;
-	$comment =~ s/\-d\s*inout//ig;
-	$comment =~ s/\-d\s*in//ig;
-	$comment =~ s/\-p\s*[\w\,\*\;]+//ig;
-	$comment =~ s/^\s*|\s*$//g;
 	if ($comment eq "") {$comment = "Manually added: ".iplookup($ip)}
 
 	my @deny = slurp("/etc/csf/csf.deny");
@@ -4366,43 +4429,22 @@ sub dotempdeny {
 ###############################################################################
 # start dotempallow
 sub dotempallow {
-	my $cftemp = shift;
-	my ($ip,$timeout,$portdir) = split(/\s/,$input{argument},3);
-	my $inout = "inout";
-	my $port = "";
-	if ($timeout =~ /^(\d*)(m|h|d)/i) {
-		my $secs = $1;
-		my $dur = $2;
-		if ($dur eq "m") {$timeout = $secs * 60}
-		elsif ($dur eq "h") {$timeout = $secs * 60 * 60}
-		elsif ($dur eq "d") {$timeout = $secs * 60 * 60 * 24}
-		else {$timeout = $secs}
-	}
-
-	my $iptype = checkip(\$ip);
+	my ($cftemp,@args) = @_;
+	unless (@args) {@args = @ARGV[1..$#ARGV]}
+	my ($ip,$timeout,$port,$inout,$comment) = &tempargs("inout",@args);
+	unless (defined $ip) {return}
+	my $iptype = checkip(\$ip,$LOCALIP);
 	if ($iptype == 6 and !$config{IPV6}) {
 		print "failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
+		$exitcode = 1;
+		return;
 	}
 
 	unless ($iptype) {
 		print "csf: [$ip] is not a valid PUBLIC IP\n";
+		$exitcode = 1;
 		return;
 	}
-	if ($timeout =~ /\D/) {
-		$portdir = join(" ",$timeout,$portdir);
-		$timeout = 0;
-	}
-
-	if ($portdir =~ /\-d\s*in/i) {$inout = "in"}
-	if ($portdir =~ /\-d\s*out/i) {$inout = "out"}
-	if ($portdir =~ /\-d\s*inout/i) {$inout = "inout"}
-	if ($portdir =~ /\-p\s*([\w\,\*\;]+)/) {$port = $1}
-	my $comment = $portdir;
-	$comment =~ s/\-d\s*out//ig;
-	$comment =~ s/\-d\s*inout//ig;
-	$comment =~ s/\-d\s*in//ig;
-	$comment =~ s/\-p\s*[\w\,\*\;]+//ig;
-	$comment =~ s/^\s*|\s*$//g;
 	if ($comment eq "") {$comment = "Manually added: ".iplookup($ip)}
 
 	my @allow = slurp("/etc/csf/csf.allow");
@@ -4497,13 +4539,15 @@ sub dotemprm {
 		return;
 	}
 
-	my $iptype = checkip(\$ip);
+	my $iptype = checkip(\$ip,$LOCALIP);
 	if ($iptype == 6 and !$config{IPV6}) {
 		print "failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
+		$exitcode = 1;
 	}
 
 	unless ($iptype) {
 		print "csf: [$ip] is not a valid PUBLIC IP\n";
+		$exitcode = 1;
 		return;
 	}
 	&getethdev;
@@ -4665,13 +4709,15 @@ sub dotemprmd {
 		return;
 	}
 
-	my $iptype = checkip(\$ip);
+	my $iptype = checkip(\$ip,$LOCALIP);
 	if ($iptype == 6 and !$config{IPV6}) {
 		print "failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
+		$exitcode = 1;
 	}
 
 	unless ($iptype) {
 		print "csf: [$ip] is not a valid PUBLIC IP\n";
+		$exitcode = 1;
 		return;
 	}
 	&getethdev;
@@ -4766,13 +4812,15 @@ sub dotemprma {
 		return;
 	}
 
-	my $iptype = checkip(\$ip);
+	my $iptype = checkip(\$ip,$LOCALIP);
 	if ($iptype == 6 and !$config{IPV6}) {
 		print "failed: [$ip] is valid IPv6 but IPV6 is not enabled in csf.conf\n";
+		$exitcode = 1;
 	}
 
 	unless ($iptype) {
 		print "csf: [$ip] is not a valid PUBLIC IP\n";
+		$exitcode = 1;
 		return;
 	}
 	&getethdev;
@@ -4860,7 +4908,7 @@ sub dotempf {
 		foreach my $line (@data) {
 			if ($line eq "") {next}
 			my ($time,$ip,$port,$inout,$timeout,$message) = split(/\|/,$line);
-			my $iptype = checkip(\$ip);
+			my $iptype = checkip(\$ip,$LOCALIP);
 			if ($iptype == 6 and !$config{IPV6}) {next}
 			my $dropin = $config{DROP};
 			my $dropout = $config{DROP_OUT};
@@ -4929,7 +4977,7 @@ sub dotempf {
 		foreach my $line (@data) {
 			if ($line eq "") {next}
 			my ($time,$ip,$port,$inout,$timeout,$message) = split(/\|/,$line);
-			my $iptype = checkip(\$ip);
+			my $iptype = checkip(\$ip,$LOCALIP);
 			if ($iptype == 6 and !$config{IPV6}) {next}
 			if ($inout =~ /in/) {
 				if ($port) {
@@ -5001,9 +5049,10 @@ sub dotrace {
 		return;
 	}
 
-	my $checkip = checkip(\$ip);
+	my $checkip = checkip(\$ip,$LOCALIP);
 	unless ($checkip) {
 		print "csf: [$ip] is not a valid PUBLIC IP\n";
+		$exitcode = 1;
 		return;
 	}
 
@@ -5050,7 +5099,7 @@ sub domessenger {
 	my $delete = shift;
 	my $ports = shift;
 	if ($ports eq "") {$ports = "$config{MESSENGER_HTTPS_IN},$config{MESSENGER_HTML_IN},$config{MESSENGER_TEXT_IN}"}
-	my $iptype = checkip(\$ip);
+	my $iptype = checkip(\$ip,$LOCALIP);
 
 	if ($config{CC_MESSENGER_ALLOW} or $config{CC_MESSENGER_DENY}) {
 		my ($cc,$asn) = iplookup($ip,1);
@@ -5409,9 +5458,28 @@ $fport,    $fopen,$fconn,$fpid,            $fcmd,                               
 ###############################################################################
 # start domessengerv2
 sub domessengerv2 {
-	print "csf - MESSENGERV2 /etc/apache2/conf.d/csf_messenger.conf regeneration:\n\n";
-	ConfigServer::Messenger::messengerv2();
-	print "\n...Done.\n";
+	my $version = 0;
+	if ($config{MESSENGERV3}) {$version = 3}
+	elsif ($config{MESSENGERV2}) {$version = 2}
+	unless ($config{MESSENGER} and $version) {
+		print "csf: failed: MESSENGER and either MESSENGERV2 or MESSENGERV3 must be enabled in csf.conf\n";
+		$exitcode = 1;
+		return;
+	}
+	print "csf - MESSENGERV$version web server configuration regeneration:\n\n";
+	my ($status,$reason) = ConfigServer::Messenger->init($version)->start();
+	if ($status) {
+		print "csf: failed: $reason\n";
+		$exitcode = 1;
+		return;
+	}
+	foreach my $file ("/var/lib/csf/messenger.error","/var/lib/csf/apachectl.error") {
+		unless (-e $file) {next}
+		print join("\n","csf: failed: the web server does not accept the configuration:",slurp($file))."\n";
+		$exitcode = 1;
+		return;
+	}
+	print "\n...Done, see /var/log/lfd.log.\n";
 	return;
 }
 # end domessengerv2
@@ -5487,14 +5555,13 @@ $ip,             $domain,             $mode,     $date,                    $comm
 			print "Invalid tempadd type, must be: [deny], or [allow]\n";
 			exit 1;
 		}
-		$input{argument} = "$value $config{CF_TEMP}";
 		if ($setting eq "deny") {
 			my $status = ConfigServer::CloudFlare::action("deny",$value,$mode,"",$valuemorelist,1);
-			&dotempdeny("cf");
+			&dotempdeny("cf",$value,$config{CF_TEMP});
 		}
 		elsif ($setting eq "allow") {
 			my $status = ConfigServer::CloudFlare::action("allow",$value,$mode,"",$valuemorelist,1);
-			&dotempallow("cf");
+			&dotempallow("cf",$value,$config{CF_TEMP});
 		}
 	}
 	else {
@@ -5641,6 +5708,7 @@ sub syscommand {
 	} else {
 		if ($config{DEBUG} >= 1) {print "debug[$line]: Command:$command\n";}
 
+		my @args = &iptablesargs($command);
 		if ($iptableslock) {&iptableslock("lock")}
 		my @output;
 		if ($iptableslock and $config{WAITLOCK}) {
@@ -5649,7 +5717,7 @@ sub syscommand {
 				local $SIG{'ALRM'} = sub {die "alarm\n"};
 				alarm($config{WAITLOCK_TIMEOUT});
 				my ($childin, $childout);
-				my $cmdpid = open3($childin, $childout, $childout, $command);
+				my $cmdpid = open3($childin, $childout, $childout, @args);
 				@output = <$childout>;
 				waitpid ($cmdpid, 0);
 				alarm(0);
@@ -5660,7 +5728,7 @@ sub syscommand {
 			}
 		} else {
 			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, $command);
+			my $cmdpid = open3($childin, $childout, $childout, @args);
 			@output = <$childout>;
 			waitpid ($cmdpid, 0);
 		}
@@ -5680,7 +5748,7 @@ sub syscommand {
 				if ($config{DEBUG} >= 1) {print "debug[$line]: Retry (".($cnt+1).") [$command] due to [$output[0]]"}
 				if ($iptableslock) {&iptableslock("lock")}
 				my ($childin, $childout);
-				my $cmdpid = open3($childin, $childout, $childout, $command);
+				my $cmdpid = open3($childin, $childout, $childout, @args);
 				my @output = <$childout>;
 				waitpid ($cmdpid, 0);
 				if ($iptableslock) {&iptableslock("unlock")}
@@ -5715,6 +5783,22 @@ sub syscommand {
 	return;
 }
 # end syscommand
+###############################################################################
+# start iptablesargs
+#
+# Return an iptables command as a list, which open3 runs without a shell. Any
+# other command, such as csfpre.sh, is returned as it is
+sub iptablesargs {
+	my $command = shift;
+	my ($binary,undef) = split(/\s/,$command,2);
+	if ($binary ne "" and ($binary eq $config{IPTABLES} or $binary eq $config{IP6TABLES})) {
+		my @args = splitcmd($command);
+		if (@args) {return @args}
+		&error(__LINE__,"Unmatched quote in iptables command [$command]");
+	}
+	return $command;
+}
+# end iptablesargs
 ###############################################################################
 # start iptableslock
 sub iptableslock {
@@ -5782,94 +5866,10 @@ sub modprobe {
 # start faststart
 sub faststart {
 	my $text = shift;
-	if (@faststart4) {
-		if ($verbose) {print "csf: FASTSTART loading $text (IPv4)\n"}
-		my $status;
-		if ($config{VPS}) {$status = &fastvps(scalar @faststart4)}
-		if ($status) {&error(__LINE__,$status)}
-		if ($config{DEBUG} >= 2) {print join("\n",@faststart4)."\n"};
-		&iptableslock("lock");
-		my ($childin, $childout);
-		my $cmdpid = open3($childin, $childout, $childout, "$config{IPTABLES_RESTORE} $config{IPTABLESWAIT} -n");
-		print $childin "*filter\n".join("\n",@faststart4)."\nCOMMIT\n";
-		close $childin;
-		my @results = <$childout>;
-		waitpid ($cmdpid, 0);
-		chomp @results;
-		if ($results[0] =~ /# Warning: iptables-legacy tables present/) {shift @results}
-		if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
-			my $cmd;
-			if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart4[$1 - 1]}
-			&error(__LINE__,"FASTSTART: ($text IPv4) [$cmd] [$results[0]]. Try restarting csf with FASTSTART disabled");
-		}
-		&iptableslock("unlock",1);
-	}
-	if (@faststart4nat) {
-		if ($verbose) {print "csf: FASTSTART loading $text (IPv4 nat)\n"}
-		my $status;
-		if ($config{VPS}) {$status = &fastvps(scalar @faststart4nat)}
-		if ($status) {&error(__LINE__,$status)}
-		if ($config{DEBUG} >= 2) {print join("\n",@faststart4nat)."\n"};
-		&iptableslock("lock");
-		my ($childin, $childout);
-		my $cmdpid = open3($childin, $childout, $childout, "$config{IPTABLES_RESTORE} $config{IPTABLESWAIT} -n");
-		print $childin "*nat\n".join("\n",@faststart4nat)."\nCOMMIT\n";
-		close $childin;
-		my @results = <$childout>;
-		waitpid ($cmdpid, 0);
-		chomp @results;
-		if ($results[0] =~ /# Warning: iptables-legacy tables present/) {shift @results}
-		if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
-			my $cmd;
-			if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart4[$1 - 1]}
-			&error(__LINE__,"FASTSTART: ($text IPv4nat) [$cmd] [$results[0]]. Try restarting csf with FASTSTART disabled");
-		}
-		&iptableslock("unlock",1);
-	}
-	if (@faststart6 and $config{IPV6}) {
-		if ($verbose) {print "csf: FASTSTART loading $text (IPv6)\n"}
-		my $status;
-		if ($config{VPS}) {$status = &fastvps(scalar @faststart6)}
-		if ($status) {&error(__LINE__,$status)}
-		if ($config{DEBUG} >= 2) {print join("\n",@faststart6)."\n"};
-		&iptableslock("lock");
-		my ($childin, $childout);
-		my $cmdpid = open3($childin, $childout, $childout, "$config{IP6TABLES_RESTORE} $config{IPTABLESWAIT} -n");
-		print $childin "*filter\n".join("\n",@faststart6)."\nCOMMIT\n";
-		close $childin;
-		my @results = <$childout>;
-		waitpid ($cmdpid, 0);
-		chomp @results;
-		if ($results[0] =~ /# Warning: iptables-legacy tables present/) {shift @results}
-		if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
-			my $cmd;
-			if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart4[$1 - 1]}
-			&error(__LINE__,"FASTSTART: ($text IPv6) [$cmd] [$results[0]]. Try restarting csf with FASTSTART disabled");
-		}
-		&iptableslock("unlock",1);
-	}
-	if (@faststart6nat and $config{IPV6}) {
-		if ($verbose) {print "csf: FASTSTART loading $text (IPv6 nat)\n"}
-		my $status;
-		if ($config{VPS}) {$status = &fastvps(scalar @faststart6nat)}
-		if ($status) {&error(__LINE__,$status)}
-		if ($config{DEBUG} >= 2) {print join("\n",@faststart6nat)."\n"};
-		&iptableslock("lock");
-		my ($childin, $childout);
-		my $cmdpid = open3($childin, $childout, $childout, "$config{IP6TABLES_RESTORE} $config{IPTABLESWAIT} -n");
-		print $childin "*nat\n".join("\n",@faststart6nat)."\nCOMMIT\n";
-		close $childin;
-		my @results = <$childout>;
-		waitpid ($cmdpid, 0);
-		chomp @results;
-		if ($results[0] =~ /# Warning: iptables-legacy tables present/) {shift @results}
-		if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
-			my $cmd;
-			if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart6[$1 - 1]}
-			&error(__LINE__,"FASTSTART: ($text IPv6nat) [$cmd] [$results[0]]. Try restarting csf with FASTSTART disabled");
-		}
-		&iptableslock("unlock",1);
-	}
+	if (@faststart4) {&restorerules($text,"IPv4","filter",$config{IPTABLES_RESTORE},@faststart4)}
+	if (@faststart4nat) {&restorerules($text,"IPv4 nat","nat",$config{IPTABLES_RESTORE},@faststart4nat)}
+	if (@faststart6 and $config{IPV6}) {&restorerules($text,"IPv6","filter",$config{IP6TABLES_RESTORE},@faststart6)}
+	if (@faststart6nat and $config{IPV6}) {&restorerules($text,"IPv6 nat","nat",$config{IP6TABLES_RESTORE},@faststart6nat)}
 	if (@faststartipset) {
 		if ($verbose) {print "csf: FASTSTART loading $text (IPSET)\n"}
 		my ($childin, $childout);
@@ -5878,9 +5878,11 @@ sub faststart {
 		close $childin;
 		my @results = <$childout>;
 		waitpid ($cmdpid, 0);
+		my $status = $?;
 		chomp @results;
-		if ($results[0] =~ /^ipset/) {
-			print "FASTSTART: (IPSET) Error:[$results[0]]. Try restarting csf with FASTSTART disabled";
+		if ($status or $results[0] =~ /^ipset/) {
+			print "FASTSTART: (IPSET) Error:[$results[0]]. Try restarting csf with FASTSTART disabled\n";
+			$warning .= "*ERROR* FASTSTART: ($text IPSET) Error:[$results[0]]. Try restarting csf with FASTSTART disabled\n";
 		}
 	}
 	undef @faststart4;
@@ -5892,6 +5894,43 @@ sub faststart {
 	return;
 }
 # end faststart
+###############################################################################
+# start restorerules
+#
+# Load a list of rules with iptables-restore or ip6tables-restore
+sub restorerules {
+	my ($text,$type,$table,$binary,@rules) = @_;
+
+	if ($verbose) {print "csf: FASTSTART loading $text ($type)\n"}
+	if ($config{VPS}) {
+		my $limit = &fastvps(scalar @rules);
+		if ($limit) {&error(__LINE__,$limit)}
+	}
+	if ($config{DEBUG} >= 2) {print join("\n",@rules)."\n"};
+	&iptableslock("lock");
+	my ($childin, $childout);
+	my $cmdpid = open3($childin, $childout, $childout, &splitcmd("$binary $config{IPTABLESWAIT} -n"));
+	{
+		# If it stops early, the exit status tells why
+		local $SIG{PIPE} = 'IGNORE';
+		print $childin "*$table\n".join("\n",@rules)."\nCOMMIT\n";
+		close $childin;
+	}
+	my @results = <$childout>;
+	waitpid ($cmdpid, 0);
+	my $status = $?;
+	chomp @results;
+	if ($results[0] =~ /# Warning: iptables-legacy tables present/) {shift @results}
+	if ($status or $results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
+		my $cmd;
+		# The first line is the name of the table
+		if (join("\n",@results) =~ /\bline:? (\d+)/ and $1 > 1) {$cmd = $rules[$1 - 2]}
+		&error(__LINE__,"FASTSTART: ($text $type) [$cmd] [".join(" ",grep {$_ ne ""} @results[0..2])."]. Try restarting csf with FASTSTART disabled");
+	}
+	&iptableslock("unlock",1);
+	return;
+}
+# end restorerules
 ###############################################################################
 # start fastvps
 sub fastvps {

@@ -1,5 +1,59 @@
 ChangeLog:
 
+15.01 - Repaired updates (csf -u, csf -uf, csf -c, AUTO_UPDATES and the web
+        interface). csf is now downloaded from GitHub over https, and checked
+        before anything is installed. Versions before this one have to be
+        updated once by hand, see README.md
+
+        Changes to be aware of:
+
+        Networks with the mask /0 in downloaded lists are ignored, as they would
+        allow or block everyone. Advanced rules with invalid ports or
+        owners are ignored as well, and logged
+
+        HTTPS certificates are checked for all downloads. A list server with a
+        self-signed certificate needs its certificate in the CA store of the
+        server
+
+        Apache ignores .htaccess files in the MESSENGERV2/MESSENGERV3 directory
+
+        csf -td and csf -ta refuse options that are not valid. csf ends with exit
+        status 1 if an update, a start, --mregen or a temporary rule fails
+
+        Security fixes:
+
+        Commands from downloaded lists, csf -a/-d and settings are no longer
+        passed to a shell
+
+        Escaped log lines, comments and file contents in the web interface, and
+        checked the settings that it saves
+
+        The Messenger service gives up root permanently, and web files are
+        written with the rights of their owner. The reCAPTCHA queue is protected
+        against links and invalid entries
+
+        SSH logins with a crafted user name can no longer get another address
+        blocked
+
+        Other changes:
+
+        Added support for failed logins of OpenSSH 9.8 and later and Dovecot 2.4.
+        For existing installations, add this line to csf.pignore if PT reports
+        sshd-session: exe:/usr/lib/openssh/sshd-session (Debian, Ubuntu) or
+        exe:/usr/libexec/openssh/sshd-session (RHEL and rebuilds)
+
+        PT_SSHDHUNG no longer kills active sessions
+
+        FASTSTART reports all errors, with the right rule, and incomplete saved
+        rules are not restored at boot
+
+        csf and csftest.pl name kernel modules that are missing, and the package
+        that may contain them
+
+        csf --mregen supports MESSENGERV3 and reports errors
+
+        lfd keeps running after errors that it can handle
+
 15.00 - Changed license to GPLv3
 
 14.24 - Fixed regression bug in v14.23 "Modified UI HTTP header checks to be

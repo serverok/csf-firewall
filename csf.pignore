@@ -107,6 +107,9 @@ exe:/usr/sbin/ntpd
 exe:/usr/sbin/proftpd
 exe:/usr/sbin/pure-ftpd
 exe:/usr/sbin/sshd
+exe:/usr/libexec/openssh/sshd-session
+exe:/usr/lib/openssh/sshd-session
+exe:/usr/lib/ssh/sshd-session
 exe:/var/cpanel/3rdparty/bin/php
 exe:/usr/sbin/pdns_server
 exe:/usr/local/cpanel/bin/autossl_check

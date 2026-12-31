@@ -26,6 +26,7 @@ use Fcntl qw(:DEFAULT :flock);
 use ConfigServer::Config;
 use ConfigServer::CheckIP qw(checkip);
 use ConfigServer::Slurp qw(slurp);
+use ConfigServer::Escape qw(html);
 use ConfigServer::GetIPs qw(getips);
 use ConfigServer::RBLLookup qw(rbllookup);
 use IPC::Open3;
@@ -122,7 +123,8 @@ sub report {
 						my @tmptxt = $rbltxt;
 						$rbltxt = "";
 						foreach my $line (@tmptxt) {
-							$line =~ s/(http(\S+))/<a target="_blank" href="$1">$1<\/a>/g;
+							$line = html($line);
+							$line =~ s/(https?:\/\/((?!&(?:quot|lt|gt|#39);)\S)+)/<a target="_blank" href="$1">$1<\/a>/g;
 							$rbltxt .= "${line}\n";
 						}
 						$rbltxt =~ s/\n/<br>\n/g;
@@ -185,8 +187,8 @@ sub addline {
 	my $rblurl = shift;
 	my $comment = shift;
 	my $text;
-	my $check = $rbl;
-	if ($rblurl ne "") {$check = "<a href='$rblurl' target='_blank'>$rbl</a>"}
+	my $check = html($rbl);
+	if ($rblurl ne "") {$check = "<a href='".html($rblurl)."' target='_blank'>$check</a>"}
 
 	if ($status) {
 		$text .= "<div style='display: flex;width: 100%;clear: both;'>\n";

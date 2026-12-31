@@ -38,6 +38,8 @@ use ConfigServer::Service;
 use ConfigServer::RBLCheck;
 use ConfigServer::GetEthDev;
 use ConfigServer::Slurp qw(slurp);
+use ConfigServer::Escape qw(html uri);
+use ConfigServer::Update;
 
 use Exporter qw(import);
 our $VERSION     = 1.01;
@@ -104,20 +106,20 @@ sub main {
 
 	if ($FORM{ip} ne "") {$FORM{ip} =~ s/(^\s+)|(\s+$)//g}
 
-	if (($FORM{ip} ne "") and ($FORM{ip} ne "all") and (!checkip(\$FORM{ip}))) {
-		print "[$FORM{ip}] is not a valid IP/CIDR";
+	if (($FORM{ip} ne "") and ($FORM{ip} ne "all") and (!checkip(\$FORM{ip},{allow_zero_mask => 1}))) {
+		print "[".html($FORM{ip})."] is not a valid IP/CIDR";
 	}
 	elsif (($FORM{ignorefile} ne "") and ($FORM{ignorefile} =~ /[^\w\.]/)) {
-		print "[$FORM{ignorefile}] is not a valid file";
+		print "[".html($FORM{ignorefile})."] is not a valid file";
 	}
 	elsif (($FORM{template} ne "") and ($FORM{template} =~ /[^\w\.]/)) {
-		print "[$FORM{template}] is not a valid file";
+		print "[".html($FORM{template})."] is not a valid file";
 	}
 	elsif ($FORM{action} eq "manualcheck") {
 		print "<div><p>Checking version...</p>\n\n";
 		my ($upgrade, $actv) = &manualversion($myv);
 		if ($upgrade) {
-			print "<form action='$script' method='post'><button name='action' value='upgrade' type='submit' class='btn btn-default'>Upgrade csf</button> A new version of csf (v$actv) is available. Upgrading will retain your settings. <a href='https://$config{DOWNLOADSERVER}/csf/changelog.txt' target='_blank'>View ChangeLog</a></form>\n";
+			print "<form action='$script' method='post'><button name='action' value='upgrade' type='submit' class='btn btn-default'>Upgrade csf</button> A new version of csf (v$actv) is available. Upgrading will retain your settings. <a href='".html(ConfigServer::Update::changelog())."' target='_blank'>View ChangeLog</a></form>\n";
 		} else {
 			if ($actv ne "") {
 				print "<div class='bs-callout bs-callout-danger'>$actv</div>\n";
@@ -218,6 +220,8 @@ sub main {
 		foreach my $line (reverse @deny) {
 			if ($line eq "") {next}
 			my ($time,$ip,$port,$inout,$timeout,$message) = split(/\|/,$line);
+			my $ipuri = uri($ip);
+			($ip,$port,$inout,$message) = map {html($_)} ($ip,$port,$inout,$message);
 			$time = $timeout - (time - $time);
 			if ($port eq "") {$port = "*"}
 			if ($inout eq "") {$inout = " *"}
@@ -233,8 +237,8 @@ sub main {
 				$mins = $mins < 1 ? '' : $mins . 'm ';
 				$time = $days . $hours . $mins . $secs . 's'; 
 			}
-			print "<tr><td style='white-space: nowrap;'><a class='btn btn-success' href='$script?action=temprmd&ip=$ip' data-tooltip='tooltip' title='Unblock $ip'><span class='glyphicon glyphicon-ok-circle'></span></a> \n";
-			print "<a class='btn btn-danger' href='$script?action=temptoperm&ip=$ip' data-tooltip='tooltip' title='Permanently block $ip'><span class='glyphicon glyphicon-ban-circle'></span></a></td>\n";
+			print "<tr><td style='white-space: nowrap;'><a class='btn btn-success' href='$script?action=temprmd&ip=$ipuri' data-tooltip='tooltip' title='Unblock $ip'><span class='glyphicon glyphicon-ok-circle'></span></a> \n";
+			print "<a class='btn btn-danger' href='$script?action=temptoperm&ip=$ipuri' data-tooltip='tooltip' title='Permanently block $ip'><span class='glyphicon glyphicon-ban-circle'></span></a></td>\n";
 			print "<td>DENY</td><td>$ip</td><td>$port</td><td>$inout</td><td>$time</td><td>$message</td></tr>\n";
 		}
 		my @allow;
@@ -248,6 +252,8 @@ sub main {
 		foreach my $line (@allow) {
 			if ($line eq "") {next}
 			my ($time,$ip,$port,$inout,$timeout,$message) = split(/\|/,$line);
+			my $ipuri = uri($ip);
+			($ip,$port,$inout,$message) = map {html($_)} ($ip,$port,$inout,$message);
 			$time = $timeout - (time - $time);
 			if ($port eq "") {$port = "*"}
 			if ($inout eq "") {$inout = " *"}
@@ -263,7 +269,7 @@ sub main {
 				$mins = $mins < 1 ? '' : $mins . 'm ';
 				$time = $days . $hours . $mins . $secs . 's'; 
 			}
-			print "<tr><td style='white-space: nowrap;'><a class='btn btn-success' href='$script?action=temprma&ip=$ip' data-tooltip='tooltip' title='Remove $ip'><span class='glyphicon glyphicon-ok-circle'></span></a> \n";
+			print "<tr><td style='white-space: nowrap;'><a class='btn btn-success' href='$script?action=temprma&ip=$ipuri' data-tooltip='tooltip' title='Remove $ip'><span class='glyphicon glyphicon-ok-circle'></span></a> \n";
 			print "<td>ALLOW</td><td>$ip</td><td>$port</td><td>$inout</td><td>$time</td><td>$message</td></tr>\n";
 		}
 		print "</table>\n";
@@ -306,8 +312,9 @@ sub main {
 		if ($FORM{dur} eq "minutes") {$FORM{timeout} = $FORM{timeout} * 60}
 		if ($FORM{dur} eq "hours") {$FORM{timeout} = $FORM{timeout} * 60 * 60}
 		if ($FORM{dur} eq "days") {$FORM{timeout} = $FORM{timeout} * 60 * 60 * 24}
+		$FORM{ports} =~ s/\s//g;
 		if ($FORM{ports} eq "") {$FORM{ports} = "*"}
-		print "<div><p>Temporarily $FORM{do}ing $FORM{ip} for $FORM{timeout} seconds:</p>\n<pre class='comment' style='white-space: pre-wrap;'>\n";
+		print "<div><p>Temporarily ".html($FORM{do})."ing $FORM{ip} for $FORM{timeout} seconds:</p>\n<pre class='comment' style='white-space: pre-wrap;'>\n";
 		if ($FORM{do} eq "block") {
 			&printcmd("/usr/sbin/csf","-td",$FORM{ip},$FORM{timeout},"-p",$FORM{ports},$FORM{comment});
 		} else {
@@ -474,11 +481,7 @@ EOF
 					my ($childin, $childout);
 					my $pid = open3($childin, $childout, $childout,$config{TAIL},"-$FORM{lines}",$logfile);
 					while (<$childout>) {
-						my $line = $_;
-						$line =~ s/&/&amp;/g;
-						$line =~ s/</&lt;/g;
-						$line =~ s/>/&gt;/g;
-						print $line;
+						print html($_);
 					}
 					waitpid ($pid, 0);
 					alarm(0);
@@ -620,7 +623,7 @@ EOF
 		if ($FORM{grepZ}) {$grepbin = $config{ZGREP}}
 		if ($FORM{grepi}) {push @cmd, "-i"}
 		if ($FORM{grepE}) {push @cmd, "-E"}
-		push @cmd, $FORM{grep};
+		push @cmd, "--", $FORM{grep};
 
 		if (-z $logfile) {
 			print "<---- $logfile is currently empty ---->";
@@ -639,24 +642,11 @@ EOF
 							my $pid = open3($childin, $childout, $childout,$grepbin,@cmd,$file);
 							while (<$childout>) {
 								my $line = $_;
-								$line =~ s/&/&amp;/g;
-								$line =~ s/</&lt;/g;
-								$line =~ s/>/&gt;/g;
-								if ($FORM{grep} ne "") {
-									eval {
-										local $SIG{__DIE__} = undef;
-										if ($FORM{grepi}) {
-											$line =~ s/$FORM{grep}/<mark>$&<\/mark>/ig;
-										} else {
-											$line =~ s/$FORM{grep}/<mark>$&<\/mark>/g;
-										}
-									};
-								}
-								print $line;
+								print &highlight($line,$FORM{grep},$FORM{grepi});
 								$total += length $line;
 							}
 							waitpid ($pid, 0);
-							unless ($total) {print "<---- No matches found for \"$FORM{grep}\" in $file ---->\n"}
+							unless ($total) {print "<---- No matches found for \"".html($FORM{grep})."\" in $file ---->\n"}
 							alarm(0);
 						}
 					} else {
@@ -665,24 +655,11 @@ EOF
 						my $pid = open3($childin, $childout, $childout,$grepbin,@cmd,$logfile);
 						while (<$childout>) {
 							my $line = $_;
-							$line =~ s/&/&amp;/g;
-							$line =~ s/</&lt;/g;
-							$line =~ s/>/&gt;/g;
-							if ($FORM{grep} ne "") {
-								eval {
-									local $SIG{__DIE__} = undef;
-									if ($FORM{grepi}) {
-										$line =~ s/$FORM{grep}/<mark>$&<\/mark>/ig;
-									} else {
-										$line =~ s/$FORM{grep}/<mark>$&<\/mark>/g;
-									}
-								};
-							}
-							print $line;
+							print &highlight($line,$FORM{grep},$FORM{grepi});
 							$total += length $line;
 						}
 						waitpid ($pid, 0);
-						unless ($total) {print "<---- No matches found for \"$FORM{grep}\" in $logfile ---->\n"}
+						unless ($total) {print "<---- No matches found for \"".html($FORM{grep})."\" in $logfile ---->\n"}
 						alarm(0);
 					}
 				};
@@ -703,9 +680,7 @@ EOF
 		chomp @readme;
 
 		foreach my $line (@readme) {
-			$line =~ s/\</\&lt\;/g;
-			$line =~ s/\>/\&gt\;/g;
-			print $line."\n";
+			print html($line)."\n";
 		}
 		print "</pre>\n";
 		&resize("bot",0);
@@ -729,7 +704,7 @@ EOF
 		foreach my $option ("never","hourly","daily","weekly","monthly") {
 			if ($option eq $optionselected) {print "<option selected>$option</option>\n"} else {print "<option>$option</option>\n"}
 		}
-		print "</select> to the email address <input type='text' name='email' value='$email'> <input type='submit' class='btn btn-default' value='Schedule'></form></div>\n";
+		print "</select> to the email address <input type='text' name='email' value='".html($email)."'> <input type='submit' class='btn btn-default' value='Schedule'></form></div>\n";
 
 		print "<br><div><form action='$script' method='post'><input type='hidden' name='action' value='servercheck'><input type='submit' class='btn btn-default' value='Run Again'></form></div>\n";
 		print "<br><div><form action='$script' method='post'><input type='hidden' name='action' value='servercheck'><input type='hidden' name='verbose' value='1'><input type='submit' class='btn btn-default' value='Run Again and Display All Checks'></form></div>\n";
@@ -795,7 +770,7 @@ EOF
 		foreach my $option ("never","hourly","daily","weekly","monthly") {
 			if ($option eq $optionselected) {print "<option selected>$option</option>\n"} else {print "<option>$option</option>\n"}
 		}
-		print "</select> to the email address <input type='text' name='email' value='$email'> <input type='submit' class='btn btn-default' value='Schedule'></form></div>\n";
+		print "</select> to the email address <input type='text' name='email' value='".html($email)."'> <input type='submit' class='btn btn-default' value='Schedule'></form></div>\n";
 		&printreturn;
 	}
 	elsif ($FORM{action} eq "rblchecksave") {
@@ -938,13 +913,13 @@ EOF
 			if ($line =~ /^Temporary Blocks: IP:(\S+)\s*/) {$unblock = 1}
 			if ($line =~ /^csf.allow:\s(\S+)\s*/) {$unallow = 1}
 			if ($line =~ /^Temporary Allows: IP:(\S+)\s*/) {$unallow = 1}
-			print $_;
+			print html($line);
 		}
 		waitpid ($pid, 0);
 		print "</pre>\n<p>...<b>Done</b>.</p></div>\n";
 		&resize("bot",1);
-		if ($unblock) {print "<div><a class='btn btn-success' href='$script?action=kill&ip=$FORM{ip}'>Remove $FORM{ip} block</a></div>\n"}
-		if ($unallow) {print "<div><a class='btn btn-success' href='$script?action=killallow&ip=$FORM{ip}'>Remove $FORM{ip} allow</a></div>\n"}
+		if ($unblock) {print "<div><a class='btn btn-success' href='$script?action=kill&ip=".uri($FORM{ip})."\'>Remove $FORM{ip} block</a></div>\n"}
+		if ($unallow) {print "<div><a class='btn btn-success' href='$script?action=killallow&ip=".uri($FORM{ip})."\'>Remove $FORM{ip} allow</a></div>\n"}
 		&printreturn;
 	}
 	elsif ($FORM{action} eq "callow") {
@@ -969,25 +944,25 @@ EOF
 		&cloudflare;
 	}
 	elsif ($FORM{action} eq "cflist") {
-		print "<div class='panel panel-info'><div class='panel-heading'>CloudFlare list $FORM{type} rules for user(s) $FORM{domains}:</div>\n";
+		print "<div class='panel panel-info'><div class='panel-heading'>CloudFlare list ".html($FORM{type})." rules for user(s) ".html($FORM{domains}).":</div>\n";
 		print "<div class='panel-body'><pre class='comment' style='white-space: pre-wrap;'>";
 		&printcmd("/usr/sbin/csf","--cloudflare","list",$FORM{type},$FORM{domains});
 		print "</pre>\n</div></div>\n";
 	}
 	elsif ($FORM{action} eq "cftempdeny") {
-		print "<div class='panel panel-info'><div class='panel-heading'>CloudFlare $FORM{do} $FORM{target} for user(s) $FORM{domains}:</div>\n";
+		print "<div class='panel panel-info'><div class='panel-heading'>CloudFlare ".html($FORM{do})." ".html($FORM{target})." for user(s) ".html($FORM{domains}).":</div>\n";
 		print "<div class='panel-body'><pre class='comment' style='white-space: pre-wrap;'>\n";
 		&printcmd("/usr/sbin/csf","--cloudflare","tempadd",$FORM{do},$FORM{target},$FORM{domains});
 		print "</pre>\n</div></div>\n";
 	}
 	elsif ($FORM{action} eq "cfadd") {
-		print "<div class='panel panel-info'><div class='panel-heading'>CloudFlare Add $FORM{type} $FORM{target} for user(s) $FORM{domains}:</div>\n";
+		print "<div class='panel panel-info'><div class='panel-heading'>CloudFlare Add ".html($FORM{type})." ".html($FORM{target})." for user(s) ".html($FORM{domains}).":</div>\n";
 		print "<div class='panel-body'><pre class='comment' style='white-space: pre-wrap;'>";
 		&printcmd("/usr/sbin/csf","--cloudflare","add",$FORM{type},$FORM{target},$FORM{domains});
 		print "</pre>\n</div></div>\n";
 	}
 	elsif ($FORM{action} eq "cfremove") {
-		print "<div class='panel panel-info'><div class='panel-heading'>CloudFlare Delete $FORM{type} $FORM{target} for user(s) $FORM{domains}:</div>\n";
+		print "<div class='panel panel-info'><div class='panel-heading'>CloudFlare Delete ".html($FORM{type})." ".html($FORM{target})." for user(s) ".html($FORM{domains}).":</div>\n";
 		print "<div class='panel-body'><pre class='comment' style='white-space: pre-wrap;'>";
 		&printcmd("/usr/sbin/csf","--cloudflare","del", $FORM{target},$FORM{domains});
 		print "</pre>\n</div></div>\n";
@@ -1003,8 +978,9 @@ EOF
 		if ($FORM{dur} eq "minutes") {$FORM{timeout} = $FORM{timeout} * 60}
 		if ($FORM{dur} eq "hours") {$FORM{timeout} = $FORM{timeout} * 60 * 60}
 		if ($FORM{dur} eq "days") {$FORM{timeout} = $FORM{timeout} * 60 * 60 * 24}
+		$FORM{ports} =~ s/\s//g;
 		if ($FORM{ports} eq "") {$FORM{ports} = "*"}
-		print "<div><p>cluster Temporarily $FORM{do}ing $FORM{ip} for $FORM{timeout} seconds:</p>\n<pre class='comment' style='white-space: pre-wrap;'>\n";
+		print "<div><p>cluster Temporarily ".html($FORM{do})."ing $FORM{ip} for $FORM{timeout} seconds:</p>\n<pre class='comment' style='white-space: pre-wrap;'>\n";
 		if ($FORM{do} eq "block") {
 			&printcmd("/usr/sbin/csf","-ctd",$FORM{ip},$FORM{timeout},"-p",$FORM{ports},$FORM{comment});
 		} else {
@@ -1039,7 +1015,7 @@ EOF
 		my $unblock;
 		my $start = 0;
 		while (<$childout>) {
-			my $line = $_;
+			my $line = html($_);
 			if ($line =~ /^====/) {
 				if ($start) {
 					print "$line</pre><pre class='comment' style='white-space: pre-wrap;'>";
@@ -1069,7 +1045,7 @@ EOF
 			close ($IN);
 		}
 		if ($restricted{$FORM{option}}) {
-			print "<div>Option $FORM{option} cannot be set with RESTRICT_UI enabled</div>\n";
+			print "<div>Option ".html($FORM{option})." cannot be set with RESTRICT_UI enabled</div>\n";
 			exit;
 		}
 		print "<div><p>Cluster configuration option...</p>\n<pre class='comment' style='white-space: pre-wrap;'>\n";
@@ -1079,7 +1055,7 @@ EOF
 	}
 	elsif ($FORM{action} eq "crestart") {
 		print "<div><p>Cluster restart csf and lfd...</p>\n<pre class='comment' style='white-space: pre-wrap;'>\n";
-		&printcmd("/usr/sbin/csf --crestart");
+		&printcmd("/usr/sbin/csf","--crestart");
 		print "</pre>\n<p>...<b>Done</b>.</p></div>\n";
 		&printreturn;
 	}
@@ -1248,7 +1224,7 @@ EOF
 					print "<div class='$class'><b>$start</b> = <input type='text' value='********' size='14' disabled> (hidden restricted UI item)</div>\n";
 				}
 				elsif ($restricted{$cleanname}) {
-					print "<div class='$class'><b>$start</b> = <input type='text' onFocus='CSFexpand(this);' onkeyup='CSFexpand(this);' value='$end' size='$size' disabled> (restricted UI item)</div>\n";
+					print "<div class='$class'><b>$start</b> = <input type='text' onFocus='CSFexpand(this);' onkeyup='CSFexpand(this);' value='".html($end)."' size='$size' disabled> (restricted UI item)</div>\n";
 				} else {
 					if ($range eq "0-1") {
 						my $switch_checked_0 = "";
@@ -1276,7 +1252,7 @@ EOF
 						}
 						print "</select></div>\n";
 					} else {
-						print "<div class='$class'><b>$start</b> = <input type='text' onFocus='CSFexpand(this);' onkeyup='CSFexpand(this);' name='$name' value='$end' size='$size'>$showrange</div>\n";
+						print "<div class='$class'><b>$start</b> = <input type='text' onFocus='CSFexpand(this);' onkeyup='CSFexpand(this);' name='$name' value='".html($end)."' size='$size'>$showrange</div>\n";
 					}
 				}
 			} else {
@@ -1350,11 +1326,12 @@ EOD
 				my $sanity_name = $start;
 				$name =~ s/\s/\_/g;
 				$sanity_name =~ s/\s//g;
-				if ($restricted{$sanity_name}) {
+				if ($restricted{$sanity_name} or !defined $FORM{$name}) {
 					print $OUT "$confdata[$x]\n";
 				} else {
-					print $OUT "$start= \"$FORM{$name}\"\n";
 					$end = $FORM{$name};
+					$end =~ s/[\x00-\x1F\x7F]//g;
+					print $OUT "$start= \"$end\"\n";
 				}
 			} else {
 				print $OUT "$confdata[$x]\n";
@@ -1391,7 +1368,7 @@ EOD
 
 			print "<div class='pull-right'><button type='button' class='btn btn-primary glyphicon glyphicon-arrow-down' data-tooltip='tooltip' title='Expand All' onClick='\$(\".submenu\").show();'></button>\n";
 			print "<button type='button' class='btn btn-primary glyphicon glyphicon-arrow-up' data-tooltip='tooltip' title='Collapse All' onClick='\$(\".submenu\").hide();'></button></div>\n";
-			print "<h4>Last $config{ST_IPTABLES} iptables logs*, latest:<code>$from</code> oldest:<code>$to</code></h4><br />\n";
+			print "<h4>Last $config{ST_IPTABLES} iptables logs*, latest:<code>".html($from)."</code> oldest:<code>".html($to)."</code></h4><br />\n";
 			print "<table class='table table-bordered table-striped'>\n";
 			print "<thead><tr><th>Time</th><th width='50%'>From</th><th>Port</th><th>I/O</th><th width='50%'>To</th><th>Port</th><th>Proto</th></tr></thead>\n";
 			my $size = scalar @iptables;
@@ -1409,12 +1386,14 @@ EOD
 				if ($log =~ /DPT=(\d+)/) {$dpt = $1}
 				if ($log =~ /PROTO=(\S+)/) {$proto = $1}
 
+				if ($log =~ /^(\S+\s+\d+\s+\S+)/) {$time = $1}
+				($text,$log,$time,$in,$out,$src,$dst,$proto) = map {html($_)} ($text,$log,$time,$in,$out,$src,$dst,$proto);
+
 				if ($text ne "") {
 					$text =~ s/\(/\<br\>\(/g;
 					if ($in and $src) {$src = $text ; $dst .= " <br>(server)"}
 					elsif ($out and $dst) {$dst = $text ; $src .= " <br>(server)"}
 				}
-				if ($log =~ /^(\S+\s+\d+\s+\S+)/) {$time = $1}
 
 				$inout = "n/a";
 				if ($in) {$inout = "in"}
@@ -1422,9 +1401,6 @@ EOD
 
 				print "<tr><td style='white-space: nowrap;'><button type='button' class='btn btn-primary glyphicon glyphicon-resize-vertical' data-tooltip='tooltip' title='Toggle Info' onClick='\$(\"#s$divcnt\").toggle()'></button> $time</td><td>$src</td><td>$spt</td><td>$inout</td><td>$dst</td><td>$dpt</td><td>$proto</td></tr>\n";
 
-				$log =~ s/\&/\&amp\;/g;
-				$log =~ s/>/\&gt\;/g;
-				$log =~ s/</\&lt\;/g;
 				print "<tr style='display:none' class='submenu' id='s$divcnt'><td colspan='7'><span>$log</span></td></tr>\n";
 			}
 			print "</table>\n";
@@ -1499,6 +1475,7 @@ EOD
 			if ($key =~ /^ip_(.*)/) {
 				my $ip = $1;
 				$ip =~ s/\_/\./g;
+				unless (checkip(\$ip)) {next}
 				print $OUT "$ip\n";
 			}
 		}
@@ -1669,7 +1646,7 @@ EOD
 	elsif ($FORM{action} eq "profilediff") {
 		my $profile1 = $FORM{profile1};
 		my $profile2 = $FORM{profile2};
-		$profile2 =~ s/\W/_/g;
+		$profile1 =~ s/\W/_/g;
 		$profile2 =~ s/\W/_/g;
 
 		print "<table class='table table-bordered table-striped'>\n";
@@ -1677,7 +1654,7 @@ EOD
 		my $pid = open3($childin, $childout, $childout, "/usr/sbin/csf","--profile","diff",$profile1,$profile2);
 		while (<$childout>) {
 			$_ =~ s/\[|\]//g;
-			my ($var,$p1,$p2) = split(/\s+/,$_);
+			my ($var,$p1,$p2) = map {html($_)} split(/\s+/,$_);
 			if ($var eq "") {
 				next;
 			}
@@ -1707,12 +1684,10 @@ EOD
 					if ($config{IPV6} and $ports{$protocol."6"}{$port}) {$fopen .= "/6"} else {$fopen .= "/-"}
 
 					my $fcmd = ($listen{$protocol}{$port}{$pid}{cmd});
-					$fcmd =~ s/\</\&lt;/g;
-					$fcmd =~ s/\&/\&amp;/g;
+					$fcmd = html($fcmd);
 
 					my $fexe = $listen{$protocol}{$port}{$pid}{exe};
-					$fexe =~ s/\</\&lt;/g;
-					$fexe =~ s/\&/\&amp;/g;
+					$fexe = html($fexe);
 
 					my $fconn = $listen{$protocol}{$port}{$pid}{conn};
 					print "<tr><td>$port</td><td>$protocol</td><td>$fopen</td><td>$fconn</td><td>$pid</td><td>$listen{$protocol}{$port}{$pid}{user}</td><td style='overflow: hidden;text-overflow: ellipsis; width:50%'>$fcmd</td><td style='overflow: hidden;text-overflow: ellipsis; width:50%'>$fexe</td></tr>\n";
@@ -1978,25 +1953,19 @@ EOD
 		print "<div class='panel-heading panel-heading'>Nuclear Option:</div>\n";
 		print "<div class='panel-body'>";
 
-		my $time = time;
-		sysopen (my $REINSTALL, "/usr/src/reinstall_$time.sh", O_WRONLY | O_CREAT | O_TRUNC);
-		flock ($REINSTALL, LOCK_EX);
-		print $REINSTALL <<EOF;
-#!/usr/bin/bash
-bash /etc/csf/uninstall.sh
-cd /usr/src
-mv -fv csf.tgz csf.tgz.$time
-mv -fv csf csf.$time
-wget https://$config{DOWNLOADSERVER}/csf.tgz
-tar -xzf csf.tgz
-cd csf
-sh install.sh
-EOF
-		close ($REINSTALL);
 		&resize("top");
 		print "<pre class='comment' style='white-space: pre-wrap; height: 500px; overflow: auto; resize:both; clear:both' id='output'>\n";
-		&printcmd("bash","/usr/src/reinstall_$time.sh");
-		unlink "/usr/src/reinstall_$time.sh";
+		# Download first, so that a failure does not leave the server without csf
+		my ($newversion,$server) = ConfigServer::Update::latest($urlget);
+		my ($update,$error);
+		if (defined $newversion) {($update,$error) = ConfigServer::Update->fetch($urlget,$newversion,$server)} else {$error = $server}
+		if (defined $update) {
+			&printcmd("bash","/etc/csf/uninstall.sh");
+			$error = $update->install();
+			if ($error) {print html("FAILED: $error\n")}
+		} else {
+			print html("FAILED: $error. Nothing was changed\n");
+		}
 		print "</pre>\n";
 		&resize("bot",1);
 		print "</div>\n";
@@ -2137,7 +2106,7 @@ EOF
 		print "<thead><tr><th colspan='2'>Upgrade</th></tr></thead>";
 		my ($upgrade, $actv) = &csgetversion("csf",$myv);
 		if ($upgrade) {
-			print "<tr><td><button name='action' value='upgrade' type='submit' class='btn btn-default'>Upgrade csf</button></td><td style='width:100%'><b>A new version of csf (v$actv) is available. Upgrading will retain your settings<br><a href='https://$config{DOWNLOADSERVER}/csf/changelog.txt' target='_blank'>View ChangeLog</a></b></td></tr>\n";
+			print "<tr><td><button name='action' value='upgrade' type='submit' class='btn btn-default'>Upgrade csf</button></td><td style='width:100%'><b>A new version of csf (v$actv) is available. Upgrading will retain your settings<br><a href='".html(ConfigServer::Update::changelog())."' target='_blank'>View ChangeLog</a></b></td></tr>\n";
 		} else {
 			print "<tr><td><button name='action' value='manualcheck' type='submit' class='btn btn-default'>Manual Check</button></td><td>";
 			if ($actv ne "") {
@@ -2382,12 +2351,39 @@ sub printcmd {
 
 	my ($childin, $childout);
 	my $pid = open3($childin, $childout, $childout, @command);
-	while (<$childout>) {print $_}
+	while (<$childout>) {print html($_)}
 	waitpid ($pid, 0);
 
 	return;
 }
 # end printcmd
+###############################################################################
+# start highlight
+#
+# Escape a line of text and mark the parts that match the search expression
+sub highlight {
+	my $line = shift;
+	my $search = shift;
+	my $ignorecase = shift;
+	if ($search eq "") {return html($line)}
+
+	# grep accepts some expressions that perl does not
+	my $regex = eval {
+		local $SIG{__DIE__} = undef;
+		$ignorecase ? qr/$search/i : qr/$search/;
+	};
+	unless (defined $regex) {return html($line)}
+
+	my $output = "";
+	my $pos = 0;
+	while ($line =~ /$regex/g) {
+		if ($+[0] == $-[0]) {next}
+		$output .= html(substr($line,$pos,$-[0] - $pos))."<mark>".html(substr($line,$-[0],$+[0] - $-[0]))."</mark>";
+		$pos = $+[0];
+	}
+	return $output.html(substr($line,$pos));
+}
+# end highlight
 ###############################################################################
 # start getethdev
 sub getethdev {
@@ -2628,15 +2624,13 @@ sub editfile {
 		print "<form action='$script' method='post'>\n";
 		print "<input type='hidden' name='action' value='$save'>\n";
 		print "<input type='hidden' name='ace' value='1'>\n";
-		if ($extra) {print "<input type='hidden' name='$extra' value='$FORM{$extra}'>\n";}
+		if ($extra) {print "<input type='hidden' name='$extra' value='".html($FORM{$extra})."'>\n";}
 		print "<div id='editor' style='width:100%;height:500px;border: 1px solid #000;display:none;'>";
 		print "Loading...</div>\n";
 		print "<div id='textarea'><textarea class='textarea' name='formdata' id='formdata' style='width:100%;height:500px;border: 1px solid #000;font-family:\"Courier New\", Courier;font-size:14px;line-height:1.1' wrap='off'>";
 		print "# Do not remove or change this line as it is a safeguard for the UI editor\n";
 		foreach my $line (@confdata) {
-			$line =~ s/\</\&lt\;/g;
-			$line =~ s/\>/\&gt\;/g;
-			print $line."\n";
+			print html($line)."\n";
 		}
 		print "</textarea><br></div>\n";
 		print "<br><div class='text-center'><input type='submit' class='btn btn-default' value='Change'></div>\n";
@@ -2694,12 +2688,10 @@ EOF
 		print "<div class='panel-heading panel-heading-cxs'>Edit <code>$file</code></div>\n";
 		print "<div class='panel-body'>\n";
 		print "<input type='hidden' name='action' value='$save'>\n";
-		if ($extra) {print "<input type='hidden' name='$extra' value='$FORM{$extra}'>\n";}
+		if ($extra) {print "<input type='hidden' name='$extra' value='".html($FORM{$extra})."'>\n";}
 		print "<textarea class='textarea' name='formdata' style='width:100%;height:500px;border: 1px solid #000;' wrap='off'>";
 		foreach my $line (@confdata) {
-			$line =~ s/\</\&lt\;/g;
-			$line =~ s/\>/\&gt\;/g;
-			print $line."\n";
+			print html($line)."\n";
 		}
 		print "</textarea></div>\n";
 		print "<div class='panel-footer text-center'><input type='submit' class='btn btn-default' value='Change'></div>\n";
@@ -2901,9 +2893,9 @@ sub csgetversion {
 		close ($VERSION);
 		chomp $newversion;
 		if ($newversion eq "") {
-			$newversion = "Failed to retrieve latest version from ConfigServer";
+			$newversion = "Failed to retrieve latest version from the download server";
 		} else {
-			$newversion = "Failed to retrieve latest version from ConfigServer: $newversion";
+			$newversion = "Failed to retrieve latest version from the download server: ".html($newversion);
 		}
 	}
 	elsif (-e "/var/lib/configserver/".$product.".txt") {
@@ -2913,10 +2905,10 @@ sub csgetversion {
 		close ($VERSION);
 		chomp $newversion;
 		if ($newversion eq "") {
-			$newversion = "Failed to retrieve latest version from ConfigServer";
+			$newversion = "Failed to retrieve latest version from the download server";
 		} else {
 			if ($newversion =~ /^[\d\.]*$/) {
-				if ($newversion > $current) {$upgrade = 1} else {$newversion = ""}
+				if (ConfigServer::Update::newer($newversion,$current)) {$upgrade = 1} else {$newversion = ""}
 			} else {$newversion = ""}
 		}
 	}
@@ -2927,12 +2919,12 @@ sub csgetversion {
 		close ($VERSION);
 		chomp $newversion;
 		if ($newversion eq "") {
-			$newversion = "Failed to retrieve latest version from ConfigServer";
+			$newversion = "Failed to retrieve latest version from the download server";
 		} else {
-			$newversion = "Failed to retrieve latest version from ConfigServer: $newversion";
+			$newversion = "Failed to retrieve latest version from the download server: ".html($newversion);
 		}
 	} else {
-		$newversion = "Failed to retrieve latest version from ConfigServer";
+		$newversion = "Failed to retrieve latest version from the download server";
 	}
 	return ($upgrade, $newversion);
 }
@@ -2941,12 +2933,10 @@ sub csgetversion {
 # start manualversion
 sub manualversion {
 	my $current = shift;
-	my $upgrade = 0;
-	my $url = "https://$config{DOWNLOADSERVER}/csf/version.txt";
-	if ($config{URLGET} == 1) {$url = "http://$config{DOWNLOADSERVER}/csf/version.txt";}
-	my ($status, $newversion) = $urlget->urlget($url);
-	if (!$status and $newversion ne "" and $newversion =~ /^[\d\.]*$/ and $newversion > $current) {$upgrade = 1} else {$newversion = ""}
-	return ($upgrade, $newversion);
+	my ($newversion,$error) = ConfigServer::Update::latest($urlget);
+	unless (defined $newversion) {return (0,"Unable to verify the latest version: ".html($error))}
+	if (ConfigServer::Update::newer($newversion,$current)) {return (1,$newversion)}
+	return (0,"");
 }
 # end manualversion
 ###############################################################################

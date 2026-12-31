@@ -56,7 +56,7 @@ sub iplookup {
 	my $ip = shift;
 	my $cconly = shift;
 	my $host = "-";
-	my $iptype = checkip(\$ip);
+	my $iptype = checkip(\$ip,{allow_zero_mask => 1});
 
 	if ($config{LF_LOOKUPS} and !$cconly) {
 		my $dnsip;
