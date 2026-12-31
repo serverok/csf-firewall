@@ -535,78 +535,11 @@ sub dorestartall {
 # start doinitup
 sub doinitup {
 	&csflock("lock");
-	if ($config{FASTSTART}) {
-		&modprobe;
-		if (-e "/var/lib/csf/csf.4.saved") {
-			if ($config{LF_IPSET}) {
-				if (-x $config{IPSET}) {
-					print "(restoring ipsets) ";
-
-					open (my $IN, "<", "/var/lib/csf/csf.4.ipsets");
-					flock ($IN, LOCK_SH);
-					my @data = <$IN>;
-					close ($IN);
-					chomp @data;
-					my ($childin, $childout);
-					my $cmdpid = open3($childin, $childout, $childout, $config{IPSET},"restore");
-					print $childin join("\n",@data)."\n";
-					close $childin;
-					my @results = <$childout>;
-					waitpid ($cmdpid, 0);
-					chomp @results;
-
-					unlink "/var/lib/csf/csf.4.ipsets";
-				}
-			}
-			print "(restoring iptables) ";
-
-			open (my $IN, "<", "/var/lib/csf/csf.4.saved");
-			flock ($IN, LOCK_SH);
-			my @data = <$IN>;
-			close ($IN);
-			chomp @data;
-			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, $config{IPTABLES_RESTORE});
-			print $childin join("\n",@data)."\n";
-			close $childin;
-			my @results = <$childout>;
-			waitpid ($cmdpid, 0);
-			chomp @results;
-
-			unlink "/var/lib/csf/csf.4.saved";
-		} else {
-			&dostop(1);
-			&dostart;
-			exit 0;
-		}
-		if ($config{IPV6}) {
-			if (-e "/var/lib/csf/csf.6.saved") {
-				print "(restoring ip6tables) ";
-
-				open (my $IN, "<", "/var/lib/csf/csf.6.saved");
-				flock ($IN, LOCK_SH);
-				my @data = <$IN>;
-				close ($IN);
-				chomp @data;
-				my ($childin, $childout);
-				my $cmdpid = open3($childin, $childout, $childout, $config{IP6TABLES_RESTORE});
-				print $childin join("\n",@data)."\n";
-				close $childin;
-				my @results = <$childout>;
-				waitpid ($cmdpid, 0);
-				chomp @results;
-
-				unlink "/var/lib/csf/csf.6.saved";
-			} else {
-				&dostop(1);
-				&dostart;
-				exit 0;
-			}
-		}
-	} else {
+	unless ($config{FASTSTART} and &restoresaved) {
 		&dostop(1);
 		&dostart;
 	}
+	unlink "/var/lib/csf/csf.4.saved", "/var/lib/csf/csf.4.ipsets", "/var/lib/csf/csf.6.saved";
 	&csflock("unlock");
 	return;
 }
@@ -615,55 +548,89 @@ sub doinitup {
 # start doinitdown
 sub doinitdown {
 	if ($config{FASTSTART}) {
-		if (-x $config{IPTABLES_SAVE}) {
-			print "(saving iptables) ";
-
-			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, $config{IPTABLES_SAVE});
-			close $childin;
-			my @results = <$childout>;
-			waitpid ($cmdpid, 0);
-			chomp @results;
-			open (my $OUT, ">", "/var/lib/csf/csf.4.saved");
-			flock ($OUT, LOCK_EX);
-			print $OUT join("\n",@results)."\n";
-			close ($OUT);
-
-			if ($config{LF_IPSET}) {
-				if (-x $config{IPSET}) {
-					print "(saving ipsets) ";
-
-					my ($childin, $childout);
-					my $cmdpid = open3($childin, $childout, $childout, $config{IPSET}, "save");
-					close $childin;
-					my @results = <$childout>;
-					waitpid ($cmdpid, 0);
-					chomp @results;
-					open (my $OUT, ">", "/var/lib/csf/csf.4.ipsets");
-					flock ($OUT, LOCK_EX);
-					print $OUT join("\n",@results)."\n";
-					close ($OUT);
-				}
-			}
+		print "(saving iptables) ";
+		my $saved = &saverules("/var/lib/csf/csf.4.saved",$config{IPTABLES_SAVE});
+		if ($saved and $config{LF_IPSET}) {
+			print "(saving ipsets) ";
+			$saved = &saverules("/var/lib/csf/csf.4.ipsets",$config{IPSET},"save");
 		}
-		if ($config{IPV6} and -x $config{IP6TABLES_SAVE}) {
+		if ($saved and $config{IPV6}) {
 			print "(saving ip6tables) ";
-
-			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, $config{IP6TABLES_SAVE});
-			close $childin;
-			my @results = <$childout>;
-			waitpid ($cmdpid, 0);
-			chomp @results;
-			open (my $OUT, ">", "/var/lib/csf/csf.6.saved");
-			flock ($OUT, LOCK_EX);
-			print $OUT join("\n",@results)."\n";
-			close ($OUT);
+			$saved = &saverules("/var/lib/csf/csf.6.saved",$config{IP6TABLES_SAVE});
+		}
+		unless ($saved) {
+			print "(not saved, csf will do a full start) ";
+			unlink "/var/lib/csf/csf.4.saved", "/var/lib/csf/csf.4.ipsets", "/var/lib/csf/csf.6.saved";
 		}
 	}
 	return;
 }
 # end doinitdown
+###############################################################################
+# start saverules
+#
+# Save the output of iptables-save or "ipset save", but only if it is complete
+sub saverules {
+	my ($file,@command) = @_;
+	unless (-x $command[0]) {return 0}
+
+	# Messages on stderr must not end up in the file
+	open (my $IN, "-|", @command) or return 0;
+	my @rules = <$IN>;
+	close ($IN) or return 0;
+
+	unless ($file =~ /ipsets$/) {
+		my $tables = grep {$_ =~ /^\*\w+/} @rules;
+		my $commits = grep {$_ =~ /^COMMIT$/} @rules;
+		unless ($tables and $tables == $commits) {return 0}
+	}
+
+	open (my $OUT, ">", $file) or return 0;
+	flock ($OUT, LOCK_EX);
+	print $OUT @rules;
+	close ($OUT) or return 0;
+	return 1;
+}
+# end saverules
+###############################################################################
+# start restoresaved
+#
+# Load the rules that doinitdown saved. Returns 0 if they are missing or could
+# not be loaded, so that csf has to do a full start
+sub restoresaved {
+	my @restore = (["iptables","/var/lib/csf/csf.4.saved",$config{IPTABLES_RESTORE}]);
+	if ($config{LF_IPSET}) {unshift @restore, ["ipsets","/var/lib/csf/csf.4.ipsets",$config{IPSET},"restore"]}
+	if ($config{IPV6}) {push @restore, ["ip6tables","/var/lib/csf/csf.6.saved",$config{IP6TABLES_RESTORE}]}
+	foreach my $item (@restore) {
+		unless (-s $item->[1]) {return 0}
+	}
+
+	&modprobe;
+	foreach my $item (@restore) {
+		my ($name,$file,@command) = @{$item};
+		print "(restoring $name) ";
+		open (my $IN, "<", $file) or return 0;
+		flock ($IN, LOCK_SH);
+		my @rules = <$IN>;
+		close ($IN);
+		my ($childin, $childout);
+		my $cmdpid = open3($childin, $childout, $childout, @command);
+		{
+			local $SIG{PIPE} = 'IGNORE';
+			print $childin @rules;
+			close $childin;
+		}
+		my @results = <$childout>;
+		waitpid ($cmdpid, 0);
+		if ($?) {
+			chomp @results;
+			print "(failed: $results[0]) ";
+			return 0;
+		}
+	}
+	return 1;
+}
+# end restoresaved
 ###############################################################################
 # start doclusterdeny
 sub doclusterdeny {
