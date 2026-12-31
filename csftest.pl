@@ -20,7 +20,9 @@
 ## no critic (ProhibitBarewordFileHandles, ProhibitExplicitReturnUndef, ProhibitMixedBooleanOperators, RequireBriefOpen)
 # start main
 use strict;
+use lib '/usr/local/csf/lib';
 use IPC::Open3;
+use ConfigServer::KernelHint qw(kernelhint);
 
 umask(0177);
 
@@ -150,6 +152,14 @@ if ($return ne "") {
 if ($fatal) {print "\nRESULT: csf will not function on this server due to FATAL errors from missing modules [$fatal]\n"}
 elsif ($error) {print "\nRESULT: csf will function on this server but some features will not work due to some missing iptables modules [$error]\n"}
 else {print "\nRESULT: csf should function on this server\n"}
+if ($fatal or $error) {
+	foreach my $modprobe ("/sbin/modprobe","/usr/sbin/modprobe") {
+		unless (-x $modprobe) {next}
+		my $hint = kernelhint($modprobe);
+		if ($hint) {print "\n$hint\n"}
+		last;
+	}
+}
 
 sub testiptables {
 	my $command = shift;

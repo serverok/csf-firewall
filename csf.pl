@@ -42,6 +42,7 @@ use ConfigServer::RBLCheck;
 use ConfigServer::GetEthDev;
 use ConfigServer::Sendmail;
 use ConfigServer::LookUpIP qw(iplookup);
+use ConfigServer::KernelHint qw(kernelhint);
 
 umask(0177);
 
@@ -3493,6 +3494,10 @@ sub error {
 		system ("$config{IPSET} destroy");
 	}
 
+	if ($error =~ /^(?:iptables|ip6tables|FASTSTART)/) {
+		my $hint = kernelhint($config{MODPROBE});
+		if ($hint) {$error .= ". $hint"}
+	}
 	print "Error: $error, at line $line\n";
 	open (my $OUT,">", "/etc/csf/csf.error");
 	flock ($OUT, LOCK_EX);
