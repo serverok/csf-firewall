@@ -28,7 +28,7 @@ use IPC::Open3;
 use ConfigServer::Config;
 
 use Exporter qw(import);
-our $VERSION     = 2.00;
+our $VERSION     = 2.01;
 our @ISA         = qw(Exporter);
 our @EXPORT_OK   = qw();
 
@@ -79,6 +79,7 @@ sub urlget {
 	my $text;
 
 	if (!defined $url) {carp "url not specified"; return}
+	if ($url =~ /[\x00-\x1F\x7F]/) {return (1, "Unable to download: control characters in the URL")}
 
 	if ($option == 3) {
 		($status, $text) = &binget($url,$file,$quiet);
@@ -242,64 +243,85 @@ sub urlgetLWP {
 # end urlget
 ###############################################################################
 # start binget
+#
+# Download with curl or wget. They are started without a shell, and the URL is
+# sent to their standard input rather than given as an option, as the options
+# of a running program can be seen by every user on the server and the URL may
+# contain a licence key
 sub binget {
 	my $url = shift;
 	my $file = shift;
 	my $quiet = shift;
 	my $errormsg = shift;
-	$url = "'$url'";
 
-	my $cmd;
+	my @cmd;
+	my $input;
 	if (-e $config{CURL}) {
-		$cmd = $config{CURL}." -skLf -m 120";
-		if ($file) {$cmd = $config{CURL}." -kLf -m 120 -o";}
-	}
-	elsif (-e $config{WGET}) {
-		$cmd = $config{WGET}." -qT 120 -O-";
-		if ($file) {$cmd = $config{WGET}." -T 120 -O"}
-	}
-	if ($cmd ne "") {
+		my $curlurl = $url;
+		$curlurl =~ s/(["\\])/\\$1/g;
+		$input = "url = \"$curlurl\"\n";
 		if ($file) {
-			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, $cmd." $file\.tmp $url");
-			my @output = <$childout>;
-			waitpid ($cmdpid, 0);
-			unless ($quiet and $option != 3) {
-				print "Using fallback [$cmd]\n";
-				print @output;
-			}
-			if (-e "$file\.tmp") {
-				rename ("$file\.tmp","$file") or return (1, "Unable to rename $file\.tmp to $file: $!");
-				return (0, $file);
-			} else {
-				if ($option == 3) {
-					return (1, "Unable to download: ".$cmd." $file\.tmp $url".join("",@output));
-				} else {
-					return (1, "Unable to download: ".$errormsg);
-				}
-			}
+			@cmd = ($config{CURL},"-kLf","-m","120","-K","-","-o","$file\.tmp");
 		} else {
-			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, $cmd." $url");
-			my @output = <$childout>;
-			waitpid ($cmdpid, 0);
-			if (scalar @output > 0) {
-				return (0, join("",@output));
-			} else {
-				if ($option == 3) {
-					return (1, "Unable to download: [$cmd $url]".join("",@output));
-				} else {
-					return (1, "Unable to download: ".$errormsg);
-				}
-			}
+			@cmd = ($config{CURL},"-sSkLf","-m","120","-K","-");
 		}
 	}
-	if ($option == 3) {
-		return (1, "Unable to download (CURL/WGET also not present, see csf.conf)");
-	} else {
-		return (1, "Unable to download (CURL/WGET also not present, see csf.conf): ".$errormsg);
+	elsif (-e $config{WGET}) {
+		$input = "$url\n";
+		if ($file) {
+			@cmd = ($config{WGET},"-T","120","-t","3","-i","-","-O","$file\.tmp");
+		} else {
+			@cmd = ($config{WGET},"-qT","120","-t","3","-i","-","-O-");
+		}
 	}
+	unless (@cmd) {
+		my $text = "Unable to download (CURL/WGET also not present, see csf.conf)";
+		if ($option != 3) {$text .= ": ".$errormsg}
+		return (1, $text);
+	}
+
+	# A partial file from a failed attempt must not be taken for a good one
+	if ($file) {unlink "$file\.tmp"}
+
+	# lfd ignores SIGCHLD in its child processes, which would hide the result
+	local $SIG{CHLD} = 'DEFAULT';
+	my ($childin, $childout);
+	my $cmdpid = open3($childin, $childout, $childout, @cmd);
+	print $childin $input;
+	close ($childin);
+	my @output = <$childout>;
+	waitpid ($cmdpid, 0);
+	my $failed = $?;
+
+	if ($file and !($quiet and $option != 3)) {
+		print "Using fallback [$cmd[0]]\n";
+		print &hidekeys(join("",@output));
+	}
+	if ($failed or ($file and ! -e "$file\.tmp") or (!$file and !@output)) {
+		if ($file) {unlink "$file\.tmp"}
+		if ($option == 3) {
+			return (1, &hidekeys("Unable to download: [$cmd[0] $url] ".join("",@output)));
+		} else {
+			return (1, "Unable to download: ".$errormsg);
+		}
+	}
+	if ($file) {
+		rename ("$file\.tmp","$file") or return (1, "Unable to rename $file\.tmp to $file: $!");
+		return (0, $file);
+	}
+	return (0, join("",@output));
 }
 # end binget
+###############################################################################
+# start hidekeys
+#
+# Remove passwords and licence keys from URLs in messages that may be logged
+sub hidekeys {
+	my $text = shift;
+	$text =~ s/([\?&](?:license_key|api_?key|key|secret|token|pass|password)=)[^&\s\]]+/$1***/gi;
+	$text =~ s/(:\/\/[^\/\s:@]+:)[^\/\s@]+@/$1***@/g;
+	return $text;
+}
+# end hidekeys
 ###############################################################################
 1;
