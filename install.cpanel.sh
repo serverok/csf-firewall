@@ -51,7 +51,7 @@ if [ -e "/usr/local/cpanel/3rdparty/bin/perl" ]; then
 fi
 
 mkdir -v -m 0600 /etc/csf
-cp -avf install.txt /etc/csf/
+cp -avf README.md /etc/csf/install.txt
 
 echo
 echo "Checking Perl modules..."
@@ -374,13 +374,13 @@ cp -avf csf/csf_small.png /usr/local/cpanel/whostmgr/docroot/addon_plugins/
 cp -avf uninstall.sh /usr/local/csf/bin/
 cp -avf csftest.pl /usr/local/csf/bin/
 cp -avf remove_apf_bfd.sh /usr/local/csf/bin/
-cp -avf readme.txt /etc/csf/
+cp -avf README.md /etc/csf/readme.txt
 cp -avf sanity.txt /usr/local/csf/lib/
 cp -avf csf.rbls /usr/local/csf/lib/
 cp -avf restricted.txt /usr/local/csf/lib/
 cp -avf changelog.txt /etc/csf/
 cp -avf downloadservers /etc/csf/
-cp -avf install.txt /etc/csf/
+cp -avf README.md /etc/csf/install.txt
 cp -avf version.txt /etc/csf/
 cp -avf license.txt /etc/csf/
 cp -avf webmin /usr/local/csf/lib/

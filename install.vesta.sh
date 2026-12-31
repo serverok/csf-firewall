@@ -44,7 +44,7 @@ fi
 echo
 
 mkdir -v -m 0600 /etc/csf
-cp -avf install.txt /etc/csf/
+cp -avf README.md /etc/csf/install.txt
 
 echo "Checking Perl modules..."
 chmod 700 os.pl
@@ -381,13 +381,13 @@ cp -avf messenger/*.php /etc/csf/messenger/
 cp -avf uninstall.vesta.sh /usr/local/csf/bin/uninstall.sh
 cp -avf csftest.pl /usr/local/csf/bin/
 cp -avf remove_apf_bfd.sh /usr/local/csf/bin/
-cp -avf readme.txt /etc/csf/
+cp -avf README.md /etc/csf/readme.txt
 cp -avf sanity.txt /usr/local/csf/lib/
 cp -avf csf.rbls /usr/local/csf/lib/
 cp -avf restricted.txt /usr/local/csf/lib/
 cp -avf changelog.txt /etc/csf/
 cp -avf downloadservers /etc/csf/
-cp -avf install.txt /etc/csf/
+cp -avf README.md /etc/csf/install.txt
 cp -avf version.txt /etc/csf/
 cp -avf license.txt /etc/csf/
 cp -avf webmin /usr/local/csf/lib/
